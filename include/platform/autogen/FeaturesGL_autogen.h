@@ -158,12 +158,6 @@ struct FeaturesGL : FeatureSetBase
         &members,
     };
 
-    FeatureInfo dontInitializeUninitializedLocals = {
-        "dontInitializeUninitializedLocals",
-        FeatureCategory::OpenGLWorkarounds,
-        &members,
-    };
-
     FeatureInfo clampPointSize = {
         "clampPointSize",
         FeatureCategory::OpenGLWorkarounds,
@@ -370,6 +364,12 @@ struct FeaturesGL : FeatureSetBase
 
     FeatureInfo disableDrawBuffersIndexed = {
         "disableDrawBuffersIndexed",
+        FeatureCategory::OpenGLWorkarounds,
+        &members,
+    };
+
+    FeatureInfo disableShaderMultisampleInterpolation = {
+        "disableShaderMultisampleInterpolation",
         FeatureCategory::OpenGLWorkarounds,
         &members,
     };
@@ -806,8 +806,8 @@ struct FeaturesGL : FeatureSetBase
         &members,
     };
 
-    FeatureInfo doubleClearForRobustInit = {
-        "doubleClearForRobustInit",
+    FeatureInfo doubleClear = {
+        "doubleClear",
         FeatureCategory::OpenGLWorkarounds,
         &members,
     };
@@ -868,6 +868,12 @@ struct FeaturesGL : FeatureSetBase
 
     FeatureInfo finishBeforeDeletingEGLImageRenderbuffer = {
         "finishBeforeDeletingEGLImageRenderbuffer",
+        FeatureCategory::OpenGLWorkarounds,
+        &members,
+    };
+
+    FeatureInfo emitWhileAsForWithLatch = {
+        "emitWhileAsForWithLatch",
         FeatureCategory::OpenGLWorkarounds,
         &members,
     };

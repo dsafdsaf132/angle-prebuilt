@@ -182,14 +182,6 @@
             "issue": "http://anglebug.com/42260722"
         },
         {
-            "name": "dont_initialize_uninitialized_locals",
-            "category": "Workarounds",
-            "description": [
-                "Initializing uninitialized locals caused odd behavior in a few WebGL 2 tests"
-            ],
-            "issue": "http://anglebug.com/40096454"
-        },
-        {
             "name": "clamp_point_size",
             "category": "Workarounds",
             "description": [
@@ -366,9 +358,9 @@
             "name": "recreate_texture_on_tex_image_3d_depth_increase",
             "category": "Workarounds",
             "description": [
-                "Recreate texture and copy existing levels when glTexImage3D or glGenerateMipmap ",
-                "increases the depth of a level of a mutable 3D or array texture to work around ",
-                "Qualcomm driver bug."
+                "Recreate texture and copy existing levels when glTexImage3D, ",
+                "glCompressedTexImage3D, or glGenerateMipmap increases the depth of a level of a ",
+                "mutable 3D or array texture to work around Qualcomm driver bug."
             ],
             "issue": "http://anglebug.com/530045332"
         },
@@ -491,6 +483,14 @@
             "description": [
                 "Disable OES_draw_buffers_indexed extension."
             ]
+        },
+        {
+            "name": "disable_shader_multisample_interpolation",
+            "category": "Workarounds",
+            "description": [
+                "Disable OES_shader_multisample_interpolation extension."
+            ],
+            "issue": "http://crbug.com/586988689"
         },
         {
             "name": "disable_semaphore_fd",
@@ -1076,10 +1076,10 @@
             "issue": "http://crbug.com/553172761"
         },
         {
-            "name": "double_clear_for_robust_init",
+            "name": "double_clear",
             "category": "Workarounds",
             "description": [
-                "Issue a two-step clear with distinct values during robust resource init to prevent value-collision driver clear-dedup elision on invalidate."
+                "Issue a two-step clear with distinct values after framebuffer invalidation to prevent value-collision driver clear-dedup elision."
             ],
             "issue": "http://crbug.com/550489336"
         },
@@ -1173,6 +1173,15 @@
                 "the EGLImage source may have already freed it."
             ],
             "issue": "https://crbug.com/587099668"
+        },
+        {
+            "name": "emit_while_as_for_with_latch",
+            "category": "Workarounds",
+            "description": [
+                "Rewrite while(cond) loops as for(mediump uint s = 0u; cond; s++) to work around ",
+                "driver shader compiler bugs."
+            ],
+            "issue": "https://crbug.com/542746807"
         }
     ]
 }
