@@ -9,6 +9,7 @@ import ast
 import datetime
 import json
 import os
+import platform
 import re
 import shutil
 import struct
@@ -474,8 +475,8 @@ def write_gn_args(args):
         gn_args["cc_wrapper"] = f'"{cc_wrapper}"'
         # External compiler wrappers run through Ninja on every cached target.
         gn_args["use_siso"] = False
-    if args.platform == "linux" and args.arch == "arm64":
-        clang_version = args.clang_version
+    clang_version = getattr(args, "clang_version", "")
+    if args.platform == "linux" and args.arch == "arm64" and clang_version:
         if not re.fullmatch(r"[0-9]+", clang_version):
             raise ValueError(f"Invalid clang version: {clang_version}")
         gn_args["clang_base_path"] = f"/usr/lib/llvm-{clang_version}"
@@ -1296,9 +1297,16 @@ def check_dependencies(extract_root, target_platform, source_root=None, arch=Non
     if target_platform == "win32" and metadata["gnArgs"].get("angle_shared_libvulkan", False):
         libraries.append("vulkan-1.dll")
     if target_platform == "linux":
+        host_machine = platform.machine().lower()
+        normalized_host = (
+            "arm64" if host_machine in ("arm64", "aarch64")
+            else "x64" if host_machine in ("x86_64", "amd64")
+            else host_machine
+        )
+        is_cross = arch is not None and arch != normalized_host
         for name in libraries:
             lib = out_dir / name
-            if shutil.which("ldd"):
+            if not is_cross and shutil.which("ldd"):
                 output = run_output(["ldd", str(lib)])
             else:
                 output = run_output(["readelf", "-d", str(lib)])
@@ -1908,17 +1916,21 @@ def test_swiftshader_named_mmap(test_root):
         raise AssertionError("Unknown JIT allocator was accepted")
     if path.read_text(encoding="utf-8") != original:
         raise AssertionError("Allocator validation must precede GN modification")
-    for platform in PLATFORM_GN_ARGS:
+    for platform_name in PLATFORM_GN_ARGS:
         for arch in ("x64", "arm64"):
-            output = test_root / f"{platform}-{arch}.gn"
+            output = test_root / f"{platform_name}-{arch}.gn"
             metadata = output.with_suffix(".json")
-            write_gn_args(argparse.Namespace(platform=platform, arch=arch, output=str(output),
+            write_gn_args(argparse.Namespace(platform=platform_name, arch=arch, output=str(output),
                                            json_output=str(metadata),
-                                           clang_version=DEFAULT_LINUX_ARM64_LLVM_VERSION))
+                                           clang_version=""))
             if 'swiftshader_use_named_mmap = false' not in output.read_text(encoding="utf-8"):
                 raise AssertionError("Prebuilt must disable named JIT mappings")
-            if load_json(metadata)["swiftshader_use_named_mmap"] is not False:
+            loaded = load_json(metadata)
+            if loaded["swiftshader_use_named_mmap"] is not False:
                 raise AssertionError("JIT mapping policy missing from archive metadata")
+            if platform_name == "linux" and arch == "arm64":
+                if "clang_base_path" in loaded or "use_sysroot" in loaded:
+                    raise AssertionError("linux-arm64 must default to Chromium bundled clang and sysroot")
 
 
 def test_swiftshader_packaging(test_root):
@@ -2174,7 +2186,7 @@ def main():
     gn.add_argument("--arch", choices=("x64", "arm64"), required=True)
     gn.add_argument("--output", required=True)
     gn.add_argument("--json-output")
-    gn.add_argument("--clang-version", default=DEFAULT_LINUX_ARM64_LLVM_VERSION)
+    gn.add_argument("--clang-version", default="")
     gn.add_argument("--cc-wrapper", default="")
     gn.set_defaults(func=write_gn_args)
 

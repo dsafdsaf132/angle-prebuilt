@@ -273,7 +273,7 @@ jobs:
             platform: linux
             arch: x64
           - target: linux-arm64
-            runner: ubuntu-24.04-arm
+            runner: ubuntu-24.04
             platform: linux
             arch: arm64
           - target: macos-x64
@@ -297,7 +297,6 @@ jobs:
       DEPOT_TOOLS_UPDATE: "0"
       DEPOT_TOOLS_WIN_TOOLCHAIN: "0"
       GYP_MSVS_VERSION: "2022"
-      LINUX_ARM64_LLVM_VERSION: "23"
       ANGLE_RELEASE_MANIFEST: ${{ needs.preflight.outputs.manifest }}
       # Dev is read-only locally and remotely, including manual dev builds.
       SCCACHE_CACHE_SIZE: "512M"
@@ -333,11 +332,15 @@ jobs:
           cp -R "$GITHUB_WORKSPACE/ci/.github/scripts/." "$RUNNER_TEMP/angle-ci-scripts/"
           echo "ANGLE_CI_SCRIPTS=$RUNNER_TEMP/angle-ci-scripts" >> "$GITHUB_ENV"
 
-      - name: Check native runner architecture
+      - name: Check runner architecture
         shell: bash
         run: |
           set -euo pipefail
           target="${{ matrix.arch }}"
+          expected_host_arch="${target}"
+          if [[ "${{ matrix.platform }}" == "linux" && "${target}" == "arm64" ]]; then
+            expected_host_arch="x64"
+          fi
           case "${RUNNER_OS}" in
             Linux|macOS)
               host_raw="$(uname -m)"
@@ -370,8 +373,9 @@ jobs:
           echo "PROCESSOR_ARCHITEW6432: ${PROCESSOR_ARCHITEW6432:-}"
           echo "Runner architecture: ${host_arch} (${host_raw})"
           echo "Target architecture: ${target}"
-          if [[ "${host_arch}" != "${target}" ]]; then
-            echo "::error::Native runner architecture ${host_arch} does not match target ${target}"
+          echo "Expected host architecture: ${expected_host_arch}"
+          if [[ "${host_arch}" != "${expected_host_arch}" ]]; then
+            echo "::error::Runner architecture ${host_arch} does not match expected ${expected_host_arch} for target ${target}"
             exit 1
           fi
 
@@ -459,38 +463,6 @@ jobs:
             mesa-common-dev \
             pkg-config \
             xvfb
-          if [[ "${{ matrix.platform }}" == "linux" && "${{ matrix.arch }}" == "arm64" ]]; then
-            llvm_version="$LINUX_ARM64_LLVM_VERSION"
-            sudo install -d -m 0755 /etc/apt/keyrings
-            curl -fsSL \
-              --retry 5 \
-              --retry-delay 5 \
-              --retry-all-errors \
-              --connect-timeout 20 \
-              https://apt.llvm.org/llvm-snapshot.gpg.key | \
-              sudo tee /etc/apt/keyrings/apt.llvm.org.asc >/dev/null
-            echo "deb [arch=arm64 signed-by=/etc/apt/keyrings/apt.llvm.org.asc] https://apt.llvm.org/noble/ llvm-toolchain-noble-$llvm_version main" | \
-              sudo tee "/etc/apt/sources.list.d/llvm-toolchain-noble-$llvm_version.list"
-            sudo apt-get -o Acquire::Retries=5 update
-            sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
-              "clang-$llvm_version" \
-              "libclang-rt-$llvm_version-dev" \
-              "lld-$llvm_version" \
-              "llvm-$llvm_version"
-            "/usr/lib/llvm-$llvm_version/bin/clang++" --version
-            "/usr/lib/llvm-$llvm_version/bin/llvm-ar" --version
-            runtime_dir="/usr/lib/llvm-$llvm_version/lib/clang/$llvm_version/lib"
-            expected_builtins="$runtime_dir/aarch64-unknown-linux-gnu/libclang_rt.builtins.a"
-            actual_builtins="$runtime_dir/linux/libclang_rt.builtins-aarch64.a"
-            find "$runtime_dir" -maxdepth 3 -name 'libclang_rt.builtins*' -print
-            if [[ ! -f "$actual_builtins" ]]; then
-              echo "::error::Missing Linux ARM64 clang runtime: $actual_builtins"
-              exit 1
-            fi
-            sudo mkdir -p "$(dirname "$expected_builtins")"
-            sudo ln -sfn "$actual_builtins" "$expected_builtins"
-            test -e "$expected_builtins"
-          fi
 
       - name: Install depot_tools
         shell: bash
@@ -584,6 +556,9 @@ jobs:
             echo "gclient sync attempt $attempt failed; retrying"
             sleep $((attempt * 30))
           done
+          if [[ "${{ matrix.platform }}" == "linux" && "${{ matrix.arch }}" == "arm64" ]]; then
+            python3 angle/build/linux/sysroot_scripts/install-sysroot.py --arch=arm64
+          fi
 
       - name: Prepare SwiftShader JIT memory policy
         shell: bash
@@ -672,7 +647,6 @@ jobs:
           python3 "$ANGLE_CI_SCRIPTS/angle_ci.py" gn-args \
             --platform "${{ matrix.platform }}" \
             --arch "${{ matrix.arch }}" \
-            --clang-version "$LINUX_ARM64_LLVM_VERSION" \
             --cc-wrapper "${ANGLE_CC_WRAPPER:-}" \
             --output out/Release/args.gn \
             --json-output "$RUNNER_TEMP/gn-args.json"
@@ -774,7 +748,7 @@ jobs:
             --skip-smoke
 
       - name: Run smoke test
-        if: ${{ matrix.platform != 'darwin' || matrix.arch != 'x64' }}
+        if: ${{ !(matrix.platform == 'darwin' && matrix.arch == 'x64') && !(matrix.platform == 'linux' && matrix.arch == 'arm64') }}
         shell: bash
         working-directory: angle
         run: |
@@ -794,11 +768,11 @@ jobs:
             --platform "${{ matrix.platform }}" \
             --arch "${{ matrix.arch }}"
 
-      - name: Skip macOS x64 smoke test
-        if: ${{ matrix.platform == 'darwin' && matrix.arch == 'x64' }}
+      - name: Skip inline smoke test
+        if: ${{ (matrix.platform == 'darwin' && matrix.arch == 'x64') || (matrix.platform == 'linux' && matrix.arch == 'arm64') }}
         shell: bash
         run: |
-          echo "Skipping runtime smoke for macOS x64 hosted Intel runner"
+          echo "Skipping inline runtime smoke for ${{ matrix.platform }}-${{ matrix.arch }}"
 
       - name: Upload archive artifact
         uses: actions/upload-artifact@v7
@@ -920,12 +894,64 @@ jobs:
           path: ${{ runner.temp }}/artifacts/*
           if-no-files-found: error
 
+  smoke_linux_arm64:
+    name: smoke-linux-arm64
+    needs:
+      - build
+    runs-on: ubuntu-24.04-arm
+    if: >-
+      needs.build.result == 'success'
+    timeout-minutes: 30
+    steps:
+      - name: Check out CI helpers
+        uses: actions/checkout@v7
+        with:
+          path: repo
+          ref: ${{ github.sha }}
+          sparse-checkout: |
+            .github/scripts
+
+      - name: Download Linux arm64 archive
+        uses: actions/download-artifact@v8
+        with:
+          name: angle-linux-arm64
+          path: ${{ runner.temp }}/smoke-input
+
+      - name: Install Linux runtime dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+            g++ \
+            xvfb
+
+      - name: Verify and smoke test Linux arm64 archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          archives=()
+          while IFS= read -r archive; do
+            archives+=("$archive")
+          done < <(find "$RUNNER_TEMP/smoke-input" -maxdepth 1 -type f -name '*.tar.gz' | sort)
+          if [[ "${#archives[@]}" -ne 1 ]]; then
+            echo "::error::Expected exactly one Linux arm64 archive in $RUNNER_TEMP/smoke-input, found ${#archives[@]}"
+            printf '%s\n' "${archives[@]}"
+            exit 1
+          fi
+          archive="${archives[0]}"
+          python3 repo/.github/scripts/angle_ci.py verify \
+            --archive "$archive" \
+            --platform linux \
+            --arch arm64
+
   release:
     name: publish-release
     needs:
       - preflight
       - build
       - macos_universal
+      - smoke_linux_arm64
     runs-on: ubuntu-24.04
     if: >-
       always() &&
@@ -936,7 +962,8 @@ jobs:
         ) ||
         (
           needs.build.result == 'success' &&
-          needs.macos_universal.result == 'success'
+          needs.macos_universal.result == 'success' &&
+          needs.smoke_linux_arm64.result == 'success'
         )
       )
     permissions:
