@@ -3,7 +3,7 @@
 This repository tracks upstream [google/ANGLE](https://github.com/google/angle) and publishes ready-to-use archives for
 native EGL/OpenGL ES consumers.
 
-Chrome Stable releases are checked daily. Dev builds follow upstream and run weekly after the Sunday 00:00 UTC sync.
+Chrome Stable releases are checked daily. Dev builds follow upstream and run weekly after the Saturday 23:00 UTC sync.
 
 ## Targets
 
