@@ -236,6 +236,12 @@ struct FeaturesGL : FeatureSetBase
         &members,
     };
 
+    FeatureInfo useTexImageMultisampleForTesting = {
+        "useTexImageMultisampleForTesting",
+        FeatureCategory::OpenGLWorkarounds,
+        &members,
+    };
+
     FeatureInfo allowClearForRobustResourceInit = {
         "allowClearForRobustResourceInit",
         FeatureCategory::OpenGLWorkarounds,
@@ -874,6 +880,30 @@ struct FeaturesGL : FeatureSetBase
 
     FeatureInfo emitWhileAsForWithLatch = {
         "emitWhileAsForWithLatch",
+        FeatureCategory::OpenGLWorkarounds,
+        &members,
+    };
+
+    FeatureInfo limitMaxVaryingVectorsTo15 = {
+        "limitMaxVaryingVectorsTo15",
+        FeatureCategory::OpenGLWorkarounds,
+        &members,
+    };
+
+    FeatureInfo limitVertexOutputsAtLinkTime = {
+        "limitVertexOutputsAtLinkTime",
+        FeatureCategory::OpenGLWorkarounds,
+        &members,
+    };
+
+    FeatureInfo flushBeforeUserFramebufferReadPixels = {
+        "flushBeforeUserFramebufferReadPixels",
+        FeatureCategory::OpenGLWorkarounds,
+        &members,
+    };
+
+    FeatureInfo forceHighpPrecision = {
+        "forceHighpPrecision",
         FeatureCategory::OpenGLWorkarounds,
         &members,
     };

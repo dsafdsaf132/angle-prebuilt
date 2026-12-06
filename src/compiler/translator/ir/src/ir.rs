@@ -1610,7 +1610,7 @@ pub enum NameSource {
 }
 
 // A name associated with a variable, struct, struct field etc.
-#[derive(Copy, Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 #[cfg_attr(debug_assertions, derive(Debug))]
 pub struct Name {
     // This is a slice into the shader source, a static name, or otherwise an empty string.  Either
@@ -1623,7 +1623,7 @@ pub struct Name {
     // A suffix used for generated shader interface names, for example extracted samplers.  Having
     // this be separate allows `name` to continue to be a `&'static` string instead of one that's
     // built.
-    pub suffix: Option<u32>,
+    pub suffix: Option<String>,
     // Whether the name has any significance other than being debug info.  For example, it may be a
     // name that needs to be output exactly in text because the backend/driver looks for it.
     pub source: NameSource,
@@ -1660,7 +1660,7 @@ impl Name {
         // example the `far` field of `gl_DepthRangeParameters`)
         Name { name, suffix: None, source: NameSource::Internal }
     }
-    pub fn new_exact_with_suffix(name: &'static str, suffix: u32) -> Name {
+    pub fn new_exact_with_suffix(name: &'static str, suffix: String) -> Name {
         Self::verify_no_user_prefix(name);
         Name { name, suffix: Some(suffix), source: NameSource::Internal }
     }
@@ -2408,6 +2408,23 @@ impl Type {
     }
     pub fn is_struct_containing_samplers(&self, ir_meta: &IRMeta) -> bool {
         self.is_struct() && self.is_struct_containing_samplers_helper(ir_meta)
+    }
+    pub fn is_struct_containing_only_samplers(&self, ir_meta: &IRMeta) -> bool {
+        if let Type::Struct(_, fields, StructSpecialization::Struct) = self {
+            // The parser puts samplers and struct-with-only-samplers at the end of the struct, so
+            // if the first element is either of those, then the whole struct has only samplers.
+            fields
+                .first()
+                .map(|field| {
+                    let type_id = ir_meta.get_base_element_type(field.type_id);
+                    let type_info = ir_meta.get_type(type_id);
+                    type_info.is_sampled_image()
+                        || type_info.is_struct_containing_only_samplers(ir_meta)
+                })
+                .unwrap_or(true)
+        } else {
+            false
+        }
     }
 
     pub fn is_matrix_packing_applicable(&self, ir_meta: &IRMeta) -> bool {

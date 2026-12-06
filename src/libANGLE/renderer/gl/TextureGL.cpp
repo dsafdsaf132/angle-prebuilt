@@ -306,8 +306,12 @@ TextureGL::~TextureGL()
 void TextureGL::onDestroy(const gl::Context *context)
 {
     GetImplAs<ContextGL>(context)->flushIfNecessaryBeforeDeleteTextures();
-    clearVirtualLevels(context);
     StateManagerGL *stateManager = GetStateManagerGL(context);
+    if (mState.hasBeenBoundAsAttachment())
+    {
+        stateManager->flushQueriesIfNecessary();
+    }
+    clearVirtualLevels(context);
     stateManager->deleteTexture(mTextureID);
     mTextureID = 0;
 }
@@ -1236,6 +1240,10 @@ angle::Result TextureGL::syncVirtualMipchain(const gl::Context *context)
             }
         }
 
+        if (mState.hasBeenBoundAsAttachment())
+        {
+            stateManager->flushQueriesIfNecessary();
+        }
         stateManager->deleteTexture(oldTextureID);
         mTextureID = newTex.release();
 
@@ -1379,6 +1387,11 @@ angle::Result TextureGL::setImageHelper(const gl::Context *context,
 
     ANGLE_TRY(stateManager->setPixelUnpackBuffer(context, unpackBuffer));
     const bool hasUnpackBuffer = unpackBuffer != nullptr;
+
+    if (mState.hasBeenBoundAsAttachment())
+    {
+        stateManager->flushQueriesIfNecessary();
+    }
 
     if (features.reattachFboDepthStencilOnReallocation.enabled)
     {
@@ -2342,6 +2355,11 @@ angle::Result TextureGL::setCompressedImage(const gl::Context *context,
     size_t level             = static_cast<size_t>(index.getLevelIndex());
     ASSERT(TextureTargetToType(target) == getType());
 
+    if (mState.hasBeenBoundAsAttachment())
+    {
+        stateManager->flushQueriesIfNecessary();
+    }
+
     const gl::InternalFormat &originalInternalFormatInfo =
         gl::GetSizedInternalFormatInfo(internalFormat);
 
@@ -2750,6 +2768,11 @@ angle::Result TextureGL::copyImage(const gl::Context *context,
     nativegl::TexImageFormat initTexImageFormat =
         nativegl::GetTexImageFormat(functions, features, internalFormat,
                                     copyInternalFormatInfo.format, copyInternalFormatInfo.type);
+
+    if (mState.hasBeenBoundAsAttachment())
+    {
+        stateManager->flushQueriesIfNecessary();
+    }
 
     if (features.flushBeforeDeleteTextureIfCopiedTo.enabled)
     {
@@ -3249,6 +3272,11 @@ angle::Result TextureGL::setStorage(const gl::Context *context,
     StateManagerGL *stateManager      = GetStateManagerGL(context);
     const angle::FeaturesGL &features = GetFeaturesGL(context);
 
+    if (mState.hasBeenBoundAsAttachment())
+    {
+        stateManager->flushQueriesIfNecessary();
+    }
+
     if (features.reattachFboDepthStencilOnReallocation.enabled)
     {
         onStateChange(angle::SubjectMessage::ObjectReallocated);
@@ -3517,6 +3545,11 @@ angle::Result TextureGL::setStorageMultisample(const gl::Context *context,
     StateManagerGL *stateManager      = GetStateManagerGL(context);
     const angle::FeaturesGL &features = GetFeaturesGL(context);
 
+    if (mState.hasBeenBoundAsAttachment())
+    {
+        stateManager->flushQueriesIfNecessary();
+    }
+
     if (features.reattachFboDepthStencilOnReallocation.enabled)
     {
         onStateChange(angle::SubjectMessage::ObjectReallocated);
@@ -3529,34 +3562,55 @@ angle::Result TextureGL::setStorageMultisample(const gl::Context *context,
 
     stateManager->bindTexture(getType(), mTextureID);
 
-    if (nativegl::UseTexImage2D(getType()))
+    if (getType() == gl::TextureType::_2DMultisample)
     {
         ASSERT(size.depth == 1);
-        if (functions->texStorage2DMultisample)
+        if (functions->texStorage2DMultisample != nullptr &&
+            !features.useTexImageMultisampleForTesting.enabled)
         {
             ANGLE_GL_TRY_ALWAYS_CHECK(
-                context, functions->texStorage2DMultisample(
-                             ToGLenum(type), samples, texStorageFormat.internalFormat, size.width,
-                             size.height, gl::ConvertToGLBoolean(fixedSampleLocations)));
+                context,
+                functions->texStorage2DMultisample(
+                    GL_TEXTURE_2D_MULTISAMPLE, samples, texStorageFormat.internalFormat, size.width,
+                    size.height, gl::ConvertToGLBoolean(fixedSampleLocations)));
         }
         else
         {
-            // texImage2DMultisample is similar to texStorage2DMultisample of es 3.1 core feature,
-            // On macos and some old drivers which doesn't support OpenGL ES 3.1, the function can
-            // be supported by ARB_texture_multisample or OpenGL 3.2 core feature.
+            // Neither OpenGL 4.3 nor GL_ARB_texture_storage_multisample.
+            ASSERT(functions->standard == STANDARD_GL_DESKTOP);
             ANGLE_GL_TRY_ALWAYS_CHECK(
-                context, functions->texImage2DMultisample(
-                             ToGLenum(type), samples, texStorageFormat.internalFormat, size.width,
-                             size.height, gl::ConvertToGLBoolean(fixedSampleLocations)));
+                context,
+                functions->texImage2DMultisample(
+                    GL_TEXTURE_2D_MULTISAMPLE, samples, texStorageFormat.internalFormat, size.width,
+                    size.height, gl::ConvertToGLBoolean(fixedSampleLocations)));
+        }
+    }
+    else if (getType() == gl::TextureType::_2DMultisampleArray)
+    {
+        if (functions->texStorage3DMultisample != nullptr &&
+            !features.useTexImageMultisampleForTesting.enabled)
+        {
+            ANGLE_GL_TRY_ALWAYS_CHECK(
+                context, functions->texStorage3DMultisample(
+                             GL_TEXTURE_2D_MULTISAMPLE_ARRAY, samples,
+                             texStorageFormat.internalFormat, size.width, size.height, size.depth,
+                             gl::ConvertToGLBoolean(fixedSampleLocations)));
+        }
+        else
+        {
+            // Neither OpenGL 4.3 nor GL_ARB_texture_storage_multisample.
+            ASSERT(functions->standard == STANDARD_GL_DESKTOP);
+            ANGLE_GL_TRY_ALWAYS_CHECK(
+                context, functions->texImage3DMultisample(
+                             GL_TEXTURE_2D_MULTISAMPLE_ARRAY, samples,
+                             texStorageFormat.internalFormat, size.width, size.height, size.depth,
+                             gl::ConvertToGLBoolean(fixedSampleLocations)));
         }
     }
     else
     {
-        ASSERT(nativegl::UseTexImage3D(getType()));
-        ANGLE_GL_TRY_ALWAYS_CHECK(
-            context, functions->texStorage3DMultisample(
-                         ToGLenum(type), samples, texStorageFormat.internalFormat, size.width,
-                         size.height, size.depth, gl::ConvertToGLBoolean(fixedSampleLocations)));
+        UNREACHABLE();
+        return angle::Result::Stop;
     }
 
     setLevelInfo(
@@ -3585,6 +3639,11 @@ angle::Result TextureGL::setStorageExternalMemory(const gl::Context *context,
     const FunctionsGL *functions      = GetFunctionsGL(context);
     StateManagerGL *stateManager      = GetStateManagerGL(context);
     const angle::FeaturesGL &features = GetFeaturesGL(context);
+
+    if (mState.hasBeenBoundAsAttachment())
+    {
+        stateManager->flushQueriesIfNecessary();
+    }
 
     MemoryObjectGL *memoryObjectGL = GetImplAs<MemoryObjectGL>(memoryObject);
 
@@ -3639,6 +3698,10 @@ angle::Result TextureGL::generateMipmap(const gl::Context *context)
     {
         // Force a flush before generating the mipmap, which avoids bad states in the IMG driver.
         ANGLE_GL_TRY(context, stateManager->forcefullyFlush());
+    }
+    else if (mState.hasBeenBoundAsAttachment())
+    {
+        stateManager->flushQueriesIfNecessary();
     }
 
     const GLuint effectiveBaseLevel = mState.getEffectiveBaseLevel();
@@ -4122,12 +4185,16 @@ angle::Result TextureGL::bindTexImage(const gl::Context *context, egl::Surface *
 
     const angle::FeaturesGL &features = GetFeaturesGL(context);
 
+    StateManagerGL *stateManager = GetStateManagerGL(context);
+
     if (mVirtualMipChain.has_value())
     {
         ANGLE_TRY(recreateTexture(context));
     }
-
-    StateManagerGL *stateManager = GetStateManagerGL(context);
+    else if (mState.hasBeenBoundAsAttachment())
+    {
+        stateManager->flushQueriesIfNecessary();
+    }
 
     // Make sure this texture is bound
     stateManager->bindTexture(getType(), mTextureID);
@@ -4170,6 +4237,10 @@ angle::Result TextureGL::setEGLImageTarget(const gl::Context *context,
     if (mVirtualMipChain.has_value())
     {
         ANGLE_TRY(recreateTexture(context));
+    }
+    else if (mState.hasBeenBoundAsAttachment())
+    {
+        GetStateManagerGL(context)->flushQueriesIfNecessary();
     }
 
     ImageGL *imageGL = GetImplAs<ImageGL>(image);
@@ -4743,6 +4814,11 @@ angle::Result TextureGL::recreateTexture(const gl::Context *context)
 {
     const FunctionsGL *functions = GetFunctionsGL(context);
     StateManagerGL *stateManager = GetStateManagerGL(context);
+
+    if (mState.hasBeenBoundAsAttachment())
+    {
+        stateManager->flushQueriesIfNecessary();
+    }
 
     clearVirtualLevels(context);
     mVirtualMipChain.reset();

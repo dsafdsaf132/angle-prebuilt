@@ -398,7 +398,7 @@ bool ValidateGetPlatformDisplayEXT(const ValidationContext *val,
 
 // EGL_EXT_surface_compression
 bool ValidateQuerySupportedCompressionRatesEXT(const ValidationContext *val,
-                                               const egl::Display *dpyPacked,
+                                               const egl::ThreadSafeDisplay *dpyPacked,
                                                const egl::Config *configPacked,
                                                const EGLAttrib *attrib_list,
                                                const EGLint *rates,
@@ -410,7 +410,7 @@ bool ValidateDebugMessageControlKHR(const ValidationContext *val,
                                     EGLDEBUGPROCKHR callback,
                                     const AttributeMap &attrib_listPacked);
 bool ValidateLabelObjectKHR(const ValidationContext *val,
-                            const egl::Display *displayPacked,
+                            const egl::ThreadSafeDisplay *displayPacked,
                             ObjectType objectTypePacked,
                             const egl::LabeledObject *labeledObject,
                             EGLLabelKHR label);

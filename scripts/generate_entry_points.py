@@ -1893,6 +1893,10 @@ def is_egl_threadsafe_display_entry_point(cmd_name):
             "eglProgramCacheQueryANGLE",
             "eglProgramCachePopulateANGLE",
             "eglProgramCacheResizeANGLE",
+            # EGL_KHR_debug entry points
+            "eglLabelObjectKHR",
+            # EGL_EXT_surface_compression entry points
+            "eglQuerySupportedCompressionRatesEXT",
     ]:
         return True
     return False

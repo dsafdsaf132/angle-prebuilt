@@ -94,7 +94,7 @@ EGLBoolean GetSyncAttribKHR(Thread *thread,
                             EGLint attribute,
                             EGLint *value);
 EGLint LabelObjectKHR(Thread *thread,
-                      egl::Display *displayPacked,
+                      egl::ThreadSafeDisplay *displayPacked,
                       ObjectType objectTypePacked,
                       egl::LabeledObject *labeledObject,
                       EGLLabelKHR label);
@@ -171,7 +171,7 @@ EGLBoolean QueryStreamu64KHR(Thread *thread,
                              EGLenum attribute,
                              EGLuint64KHR *value);
 EGLBoolean QuerySupportedCompressionRatesEXT(Thread *thread,
-                                             egl::Display *dpyPacked,
+                                             egl::ThreadSafeDisplay *dpyPacked,
                                              egl::Config *configPacked,
                                              const EGLAttrib *attrib_list,
                                              EGLint *rates,

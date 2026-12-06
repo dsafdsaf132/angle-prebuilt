@@ -1769,9 +1769,9 @@ EGLBoolean EGLAPIENTRY EGL_QuerySupportedCompressionRatesEXT(EGLDisplay dpy,
     ASSERT(!egl::Display::GetCurrentThreadUnlockedTailCall()->any());
     EGLBoolean returnValue;
     {
-        egl::Display *dpyPacked                    = PackParam<egl::Display *>(dpy);
-        egl::ScopedDisplayLockAndRef dpyPackedLock = GetDisplayAndLockIfValid(dpyPacked);
-        const egl::Display *validDisplay           = dpyPackedLock.get();
+        egl::Display *dpyPacked                      = PackParam<egl::Display *>(dpy);
+        egl::ScopedThreadSafeDisplayRef dpyPackedRef = GetThreadSafeDisplayIfValid(dpyPacked);
+        egl::ThreadSafeDisplay *validDisplay         = dpyPackedRef.get();
 
         EGL_EVENT(QuerySupportedCompressionRatesEXT,
                   "dpy = 0x%016" PRIxPTR ", config = 0x%016" PRIxPTR
@@ -1795,7 +1795,7 @@ EGLBoolean EGLAPIENTRY EGL_QuerySupportedCompressionRatesEXT(EGLDisplay dpy,
             }
 
             returnValue = QuerySupportedCompressionRatesEXT(
-                thread, dpyPacked, configPacked, attrib_list, rates, rate_size, num_rates);
+                thread, validDisplay, configPacked, attrib_list, rates, rate_size, num_rates);
         }
 
         ANGLE_CAPTURE_EGL(QuerySupportedCompressionRatesEXT, true, thread, dpyPacked, configPacked,
@@ -1853,9 +1853,10 @@ EGLint EGLAPIENTRY EGL_LabelObjectKHR(EGLDisplay display,
     ASSERT(!egl::Display::GetCurrentThreadUnlockedTailCall()->any());
     EGLint returnValue;
     {
-        egl::Display *displayPacked                    = PackParam<egl::Display *>(display);
-        egl::ScopedDisplayLockAndRef displayPackedLock = GetDisplayAndLockIfValid(displayPacked);
-        const egl::Display *validDisplay               = displayPackedLock.get();
+        egl::Display *displayPacked = PackParam<egl::Display *>(display);
+        egl::ScopedThreadSafeDisplayRef displayPackedRef =
+            GetThreadSafeDisplayIfValid(displayPacked);
+        egl::ThreadSafeDisplay *validDisplay = displayPackedRef.get();
 
         EGL_EVENT(LabelObjectKHR,
                   "display = 0x%016" PRIxPTR ", objectType = 0x%X, object = 0x%016" PRIxPTR
@@ -1863,8 +1864,8 @@ EGLint EGLAPIENTRY EGL_LabelObjectKHR(EGLDisplay display,
                   (uintptr_t)display, objectType, (uintptr_t)object, (uintptr_t)label);
 
         ObjectType objectTypePacked = PackParam<ObjectType>(objectType);
-        egl::ScopedLabeledObjectRef labeledObjectRef(thread, displayPackedLock.get(),
-                                                     objectTypePacked, object);
+        egl::ScopedLabeledObjectRef labeledObjectRef(thread, validDisplay, objectTypePacked,
+                                                     object);
         egl::LabeledObject *labeledObject = labeledObjectRef.get();
 
         {
@@ -1879,7 +1880,7 @@ EGLint EGLAPIENTRY EGL_LabelObjectKHR(EGLDisplay display,
             }
 
             returnValue =
-                LabelObjectKHR(thread, displayPacked, objectTypePacked, labeledObject, label);
+                LabelObjectKHR(thread, validDisplay, objectTypePacked, labeledObject, label);
         }
 
         ANGLE_CAPTURE_EGL(LabelObjectKHR, true, thread, displayPacked, objectTypePacked, object,

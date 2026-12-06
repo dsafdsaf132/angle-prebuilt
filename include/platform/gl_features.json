@@ -286,6 +286,13 @@
             "issue": "http://anglebug.com/467164245"
         },
         {
+            "name": "use_TexImageMultisample_for_testing",
+            "category": "Workarounds",
+            "description": [
+                "Use TexImage*DMultisample instead of TexStorage*DMultisample for testing purposes."
+            ]
+        },
+        {
             "name": "allow_clear_for_robust_resource_init",
             "category": "Workarounds",
             "description": [
@@ -1182,6 +1189,44 @@
                 "driver shader compiler bugs."
             ],
             "issue": "https://crbug.com/542746807"
+        },
+        {
+            "name": "limit_max_varying_vectors_to_15",
+            "category": "Workarounds",
+            "description": [
+                "Clamp GL_MAX_VARYING_VECTORS to 15 and GL_MAX_VARYING_COMPONENTS to 60 on ",
+                "PowerVR drivers."
+            ],
+            "issue": "https://crbug.com/585791244"
+        },
+        {
+            "name": "limit_vertex_outputs_at_link_time",
+            "category": "Workarounds",
+            "description": [
+                "Reject linking programs whose consumed vertex shader outputs exceed ",
+                "GL_MAX_VARYING_COMPONENTS."
+            ],
+            "issue": "https://crbug.com/585791244"
+        },
+        {
+            "name": "flush_before_user_framebuffer_read_pixels",
+            "category": "Workarounds",
+            "description": [
+                "Force a flush before calling glReadPixels on a non-default framebuffer so ",
+                "PowerVR drivers do not merge the read-back into a pending render's end-of-tile ",
+                "program hash table."
+            ],
+            "issue": "https://crbug.com/590097247"
+        },
+        {
+            "name": "force_highp_precision",
+            "category": "Workarounds",
+            "description": [
+                "Output every precision qualifier as highp in translated shaders, and initialize ",
+                "fragment shader outputs, to work around driver shader compiler bugs with mediump ",
+                "and lowp."
+            ],
+            "issue": "https://crbug.com/587572772"
         }
     ]
 }
