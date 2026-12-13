@@ -11,6 +11,7 @@
 
 #include "common/Optional.h"
 #include "common/angleutils.h"
+#include "common/span.h"
 #include "libANGLE/Caps.h"
 #include "libANGLE/Config.h"
 #include "libANGLE/Error.h"
@@ -89,6 +90,21 @@ class ThreadSafeDisplayImpl : angle::NonCopyable
                                                       EGLint *rates,
                                                       EGLint rate_size,
                                                       EGLint *num_rates) const;
+
+    virtual bool supportsDmaBufFormat(EGLint format);
+    virtual egl::Error queryDmaBufFormats(angle::Span<EGLint> formats, EGLint *num_formats);
+    virtual egl::Error queryDmaBufModifiers(EGLint format,
+                                            EGLint max_modifiers,
+                                            EGLuint64KHR *modifiers,
+                                            EGLBoolean *external_only,
+                                            EGLint *num_modifiers);
+
+    virtual egl::Error handleGPUSwitch(egl::ThreadSafeDisplay *display);
+    virtual egl::Error forceGPUSwitch(egl::ThreadSafeDisplay *display,
+                                      EGLint gpuIDHigh,
+                                      EGLint gpuIDLow);
+
+    virtual egl::Error waitUntilWorkScheduled(egl::ThreadSafeDisplay *display);
 };
 
 inline EGLSyncImpl *ThreadSafeDisplayImpl::createSync()
@@ -151,23 +167,10 @@ class DisplayImpl : public EGLImplFactory, public angle::Subject
 
     const egl::DisplayState &getState() const { return mState; }
 
-    virtual egl::Error handleGPUSwitch();
-    virtual egl::Error forceGPUSwitch(EGLint gpuIDHigh, EGLint gpuIDLow);
-
-    virtual egl::Error waitUntilWorkScheduled();
-
     virtual void lockVulkanQueue() { UNREACHABLE(); }
     virtual void unlockVulkanQueue() { UNREACHABLE(); }
 
     virtual angle::NativeWindowSystem getWindowSystem() const;
-
-    virtual bool supportsDmaBufFormat(EGLint format);
-    virtual egl::Error queryDmaBufFormats(EGLint max_formats, EGLint *formats, EGLint *num_formats);
-    virtual egl::Error queryDmaBufModifiers(EGLint format,
-                                            EGLint max_modifiers,
-                                            EGLuint64KHR *modifiers,
-                                            EGLBoolean *external_only,
-                                            EGLint *num_modifiers);
 
     virtual ThreadSafeDisplayImpl *getThreadSafeDisplayImpl() = 0;
 

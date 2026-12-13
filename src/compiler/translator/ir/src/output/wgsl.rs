@@ -13,8 +13,8 @@ mod prelude;
 
 // Names and bindings of the default uniform block synthesized by
 // `transform::gather_default_uniforms`.
-const DEFAULT_UNIFORM_BLOCK_STRUCT_NAME: &str = "ANGLE_DefaultUniformBlock";
-const DEFAULT_UNIFORM_BLOCK_INSTANCE_NAME: &str = "ANGLE_defaultUniformBlock";
+const DEFAULT_UNIFORM_BLOCK_STRUCT_NAME: &IrStr = b"ANGLE_DefaultUniformBlock";
+const DEFAULT_UNIFORM_BLOCK_INSTANCE_NAME: &IrStr = b"ANGLE_defaultUniformBlock";
 const DEFAULT_UNIFORM_BLOCK_BIND_GROUP: u32 = 0;
 const DEFAULT_VERTEX_UNIFORM_BLOCK_BINDING: u32 = 0;
 const DEFAULT_FRAGMENT_UNIFORM_BLOCK_BINDING: u32 = 1;
@@ -41,6 +41,11 @@ const ANGLE_ARRAY_SAMPLER_PREFIX: &str = "ANGLE_array_sampler_";
 /// Formatted WGSL literal or composite constructor for an IR `ConstantId`.
 struct WgslConstant {
     /// WGSL expression text for the constant (e.g. `"1.0f"`, `"42i"`, `"vec2<f32>(1.0f, 2.0f)"`).
+    ///
+    /// This is not a WGSL const-expression if the constant is or contains a non-finite float,
+    /// which is emitted as a call to a helper function.  It must not be emitted where WGSL
+    /// requires a const-expression (`const` and `override` declarations, module-scope variable
+    /// initializers).  Integer and bool constants are always const-expressions.
     text: String,
     precedence: Precedence,
 }
@@ -243,26 +248,24 @@ impl WgslOutputGenerator {
         }
     }
 
-    fn name_str(name: &Name, temp_prefix: &'static str, id: u32) -> String {
+    fn name_str(name: &Name, temp_prefix: &'static IrStr, id: u32) -> String {
         if name.name.is_empty() {
-            return format!("{temp_prefix}_{id}");
+            return format!("{}_{id}", utils::display_name(temp_prefix));
         }
-        format!(
-            "{}{}{}",
-            match name.source {
-                NameSource::ShaderInterface => USER_VARIABLE_PREFIX,
-                NameSource::Temporary => temp_prefix,
-                _ => "",
-            },
-            name.name,
-            if name.source == NameSource::Temporary {
-                format!("_{id}")
-            } else if let Some(suffix) = &name.suffix {
-                format!("_{suffix}")
-            } else {
-                "".to_string()
-            }
-        )
+        let prefix = match name.source {
+            NameSource::ShaderInterface => USER_VARIABLE_PREFIX,
+            NameSource::Temporary => temp_prefix,
+            _ => b"",
+        };
+        let prefix = utils::display_name(prefix);
+        let base = utils::display_name(name.name);
+        if name.source == NameSource::Temporary {
+            format!("{prefix}{base}_{id}")
+        } else if let Some(suffix) = &name.suffix {
+            format!("{prefix}{base}_{}", utils::display_name(suffix))
+        } else {
+            format!("{prefix}{base}")
+        }
     }
 
     fn builtin_annotation_str(built_in: BuiltIn) -> String {
@@ -584,10 +587,11 @@ impl WgslOutputGenerator {
     }
 
     fn raw_sampler_name(name: &Name) -> String {
+        let base = utils::display_name(name.name);
         if let Some(suffix) = &name.suffix {
-            format!("{}_{suffix}", name.name)
+            format!("{base}_{}", utils::display_name(suffix))
         } else {
-            name.name.to_string()
+            format!("{base}")
         }
     }
 
@@ -781,8 +785,11 @@ impl ast::Target for WgslOutputGenerator {
     fn new_constant(&mut self, _ir_meta: &IRMeta, id: ConstantId, constant: &Constant) {
         let type_info = &self.types[&constant.type_id];
         let (constant_text, precedence) = match &constant.value {
+            &ConstantValue::Float(f) if !f.is_finite() => {
+                (self.prelude.non_finite_float_call(f), Precedence::Primary)
+            }
             &ConstantValue::Float(f) => (
-                format!("{f:?}f"),
+                utils::format_finite_float(f, "f"),
                 if f.is_sign_negative() { Precedence::Negate } else { Precedence::Primary },
             ),
             &ConstantValue::Int(i) => {
@@ -823,11 +830,13 @@ impl ast::Target for WgslOutputGenerator {
         let (name, sampler_name) = if is_sampled_image {
             debug_assert!(is_global);
             debug_assert!(!variable.name.name.is_empty());
-            if variable.name.source == NameSource::Internal && variable.name.name == "ANGLE_array" {
+            if variable.name.source == NameSource::Internal && variable.name.name == b"ANGLE_array"
+            {
                 let suffix =
                     variable.name.suffix.as_deref().expect(
                         "Internal error: Flattened sampler array element must have a suffix",
                     );
+                let suffix = utils::display_name(suffix);
                 (
                     format!("{ANGLE_ARRAY_TEXTURE_PREFIX}{suffix}"),
                     Some(format!("{ANGLE_ARRAY_SAMPLER_PREFIX}{suffix}")),
@@ -880,9 +889,9 @@ impl ast::Target for WgslOutputGenerator {
                 // group (`DRIVER_UNIFORMS_BIND_GROUP` = 2). The default uniform block uses
                 // bind group 0 at binding 0 (vertex) or 1 (fragment), matching the WebGPU
                 // backend's default uniform bind group layout.
-                let (bind_group, binding_val) = if name == DRIVER_UNIFORMS_VAR_NAME {
+                let (bind_group, binding_val) = if name.as_bytes() == DRIVER_UNIFORMS_VAR_NAME {
                     (DRIVER_UNIFORMS_BIND_GROUP, 0)
-                } else if name == DEFAULT_UNIFORM_BLOCK_INSTANCE_NAME {
+                } else if name.as_bytes() == DEFAULT_UNIFORM_BLOCK_INSTANCE_NAME {
                     let default_uniform_binding = if self.shader_type == ShaderType::Vertex {
                         DEFAULT_VERTEX_UNIFORM_BLOCK_BINDING
                     } else {
@@ -1365,6 +1374,22 @@ impl ast::Target for WgslOutputGenerator {
                     (format!("{fn_name}({})", expr.text), Precedence::Primary)
                 }
             }
+            UnaryOpCode::Isinf | UnaryOpCode::Isnan => {
+                // WGSL has no isinf/isnan, and fast-math may fold `x != x`. Test the IEEE-754
+                // exponent/mantissa bits directly: `(bitcast<u32>(x) & 0x7fffffffu) ==
+                // 0x7f800000u` for isinf, `> 0x7f800000u` for isnan.
+                let cmp = if unary_op == UnaryOpCode::Isinf { "==" } else { ">" };
+                let uint_type = match id.type_id.get_vector_size() {
+                    Some(size) => format!("vec{size}<u32>"),
+                    None => "u32".to_string(),
+                };
+                let formatted = format!(
+                    "(bitcast<{uint_type}>({}) & {uint_type}(0x7fffffffu)) {cmp} \
+                     {uint_type}(0x7f800000u)",
+                    expr.text
+                );
+                (formatted, Precedence::Relational)
+            }
             UnaryOpCode::Inverse => {
                 (self.prelude.inverse_call(id.type_id, &expr.text), Precedence::Primary)
             }
@@ -1375,8 +1400,6 @@ impl ast::Target for WgslOutputGenerator {
             | UnaryOpCode::PrefixDecrement
             | UnaryOpCode::PostfixDecrement
             | UnaryOpCode::ArrayLength
-            | UnaryOpCode::Isnan
-            | UnaryOpCode::Isinf
             | UnaryOpCode::InterpolateAtCentroid
             | UnaryOpCode::AtomicCounter
             | UnaryOpCode::AtomicCounterIncrement
@@ -2035,7 +2058,11 @@ pub fn generate(ir: &mut IR, _options: &compile::Options) {
     // Must run after `monomorphize_unsupported_functions` (so sampler-in-struct parameters are
     // gone) and before `gather_default_uniforms` (which assumes no structs contain samplers).
     if stats.has_struct_uniform {
-        transform::run!(rewrite_struct_samplers, ir);
+        transform::run!(
+            rewrite_struct_samplers,
+            ir,
+            &transform::rewrite_struct_samplers::Options { name_by_path: false }
+        );
 
         // Flatten multi-dimensional opaque uniform arrays (including arrays produced by
         // `rewrite_struct_samplers` for GLES2/3 arrays of structs containing sampler arrays) to 1D.
@@ -2059,6 +2086,7 @@ pub fn generate(ir: &mut IR, _options: &compile::Options) {
             }
         );
     }
+    transform::run!(move_non_finite_global_initializers_to_main, ir);
     transform::run!(wgsl::rewrite_unsupported_operations, ir);
     // emulate_mutable_function_parameters has to run after rewrite_struct_samplers. Otherwise if
     // a struct-with-a-sampler is passed as a parameter, it's not legal to make a copy.

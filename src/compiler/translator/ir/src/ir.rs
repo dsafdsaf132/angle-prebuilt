@@ -170,13 +170,18 @@ pub const TYPED_CONSTANT_ID_YUV_CSC_ITU709: TypedId = TypedId::from_constant_id(
     Precision::NotApplicable,
 );
 
+// IR names are stored as raw bytes rather than `str`/`String` to avoid UTF-8 validation.  In
+// practice they contain ASCII identifiers (see `Name::new`).
+pub type IrStr = [u8];
+pub type IrString = Vec<u8>;
+
 // Prefixes used for symbols.
-pub const USER_VARIABLE_PREFIX: &str = "_u";
-pub const USER_BLOCK_PREFIX: &str = "_b";
-pub const TEMP_VARIABLE_PREFIX: &str = "t";
-pub const TEMP_FUNCTION_PREFIX: &str = "f";
-pub const TEMP_STRUCT_PREFIX: &str = "s";
-pub const TEMP_STRUCT_FIELD_PREFIX: &str = "m";
+pub const USER_VARIABLE_PREFIX: &IrStr = b"_u";
+pub const USER_BLOCK_PREFIX: &IrStr = b"_b";
+pub const TEMP_VARIABLE_PREFIX: &IrStr = b"t";
+pub const TEMP_FUNCTION_PREFIX: &IrStr = b"f";
+pub const TEMP_STRUCT_PREFIX: &IrStr = b"s";
+pub const TEMP_STRUCT_FIELD_PREFIX: &IrStr = b"m";
 
 // An ID that can be referred to by an operand of an instruction.
 #[derive(Copy, Clone, Eq, PartialEq)]
@@ -1129,6 +1134,17 @@ pub struct Block {
     pub case_blocks: Vec<Block>,
 }
 
+impl Drop for Block {
+    // Drops the merge chain iteratively, so that the stack depth does not grow with the length of
+    // the chain.
+    fn drop(&mut self) {
+        let mut next = self.merge_block.take();
+        while let Some(mut block) = next {
+            next = block.merge_block.take();
+        }
+    }
+}
+
 impl Block {
     pub fn new() -> Block {
         Block {
@@ -1385,6 +1401,10 @@ impl Block {
         self.get_merge_chain_last_block().get_terminating_op()
     }
 
+    pub fn merge_chain(&self) -> impl Iterator<Item = &Block> {
+        std::iter::successors(Some(self), |block| block.merge_block.as_deref())
+    }
+
     // Run a closure on the sub blocks, excluding the merge block.
     pub fn for_each_sub_block<State, Visit>(&self, state: &mut State, visit: &Visit)
     where
@@ -1611,58 +1631,74 @@ pub enum NameSource {
 
 // A name associated with a variable, struct, struct field etc.
 #[derive(Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(debug_assertions, derive(Debug))]
 pub struct Name {
     // This is a slice into the shader source, a static name, or otherwise an empty string.  Either
     // way (including when it's received as a string from FFI), it lives for the duration of the
     // compilation, and so is considered 'static.
-    // TODO(http://anglebug.com/349994211): use [u8], BStr or std::ffi:CStr instead of str, Rust
-    // should never really access this, and having Unicode in the mix will either cause trouble or
-    // add binary size for no good reason.
-    pub name: &'static str,
+    //
+    // This should always be an ASCII string (see `Name::new`). Rust doesn't really care about the
+    // contents, and keeping it as bytes lets us avoid UTF-8 validation.
+    pub name: &'static IrStr,
     // A suffix used for generated shader interface names, for example extracted samplers.  Having
     // this be separate allows `name` to continue to be a `&'static` string instead of one that's
-    // built.
-    pub suffix: Option<String>,
+    // built.  Like `name`, this should always be an ASCII string (see `Name::new`).
+    pub suffix: Option<IrString>,
     // Whether the name has any significance other than being debug info.  For example, it may be a
     // name that needs to be output exactly in text because the backend/driver looks for it.
     pub source: NameSource,
 }
 
+#[cfg(debug_assertions)]
+impl std::fmt::Debug for Name {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Name({:?}, \"{}\"", self.source, self.name.escape_ascii())?;
+        if let Some(suffix) = &self.suffix {
+            write!(f, ", suffix \"{}\"", suffix.escape_ascii())?;
+        }
+        write!(f, ")")
+    }
+}
+
 impl Name {
+    /// Create a new `Name` with the given fields.
+    fn new(name: &'static IrStr, suffix: Option<IrString>, source: NameSource) -> Name {
+        debug_assert!(name.is_ascii());
+        debug_assert!(suffix.iter().all(|suffix| suffix.is_ascii()));
+        Name { name, suffix, source }
+    }
     // Create a temp name, it is not important if the name is exactly preserved in the output (for
     // example, it's a temporary helper variable etc).  Duplicate names are allowed, and will be
-    // made distinguishable if generating text.  Temp names are optional, and might as well be "".
-    pub fn new_temp(name: &'static str) -> Name {
-        Name { name, suffix: None, source: NameSource::Temporary }
+    // made distinguishable if generating text.  Temp names are optional, and might as well be b"".
+    pub fn new_temp(name: &'static IrStr) -> Name {
+        Self::new(name, None, NameSource::Temporary)
     }
     // A name that must be preserved in some predictable form in the output.  This is useful for
     // backends that reference this name directly, such as with OpenGL.
-    pub fn new_interface(name: &'static str) -> Name {
-        Name { name, suffix: None, source: NameSource::ShaderInterface }
+    pub fn new_interface(name: &'static IrStr) -> Name {
+        Self::new(name, None, NameSource::ShaderInterface)
     }
     // A name that must be preserved exactly in the output, for example `main`, or ANGLE internal
     // interface variables.  Avoid prefixes that can be added to user symbols, so that there cannot
     // be collisions between them.
-    fn verify_no_user_prefix(name: &'static str) {
+    fn verify_no_user_prefix(name: &'static IrStr) {
         debug_assert!(!name.starts_with(USER_VARIABLE_PREFIX));
         debug_assert!(!name.starts_with(USER_BLOCK_PREFIX));
         debug_assert!(!name.starts_with(TEMP_VARIABLE_PREFIX));
         debug_assert!(!name.starts_with(TEMP_FUNCTION_PREFIX));
         debug_assert!(!name.starts_with(TEMP_STRUCT_PREFIX));
     }
-    pub fn new_exact(name: &'static str) -> Name {
+    pub fn new_exact(name: &'static IrStr) -> Name {
         Self::verify_no_user_prefix(name);
-        Name { name, suffix: None, source: NameSource::Internal }
+        Self::new(name, None, NameSource::Internal)
     }
-    pub fn new_exact_struct_field(name: &'static str) -> Name {
+    pub fn new_exact_struct_field(name: &'static IrStr) -> Name {
         // Same as new_exact(), but without a prefix check.  A struct field can have any name (for
         // example the `far` field of `gl_DepthRangeParameters`)
-        Name { name, suffix: None, source: NameSource::Internal }
+        Self::new(name, None, NameSource::Internal)
     }
-    pub fn new_exact_with_suffix(name: &'static str, suffix: String) -> Name {
+    pub fn new_exact_with_suffix(name: &'static IrStr, suffix: IrString) -> Name {
         Self::verify_no_user_prefix(name);
-        Name { name, suffix: Some(suffix), source: NameSource::Internal }
+        Self::new(name, Some(suffix), NameSource::Internal)
     }
 }
 
@@ -1842,7 +1878,7 @@ pub struct Function {
 
 impl Function {
     pub fn new(
-        name: &'static str,
+        name: &'static IrStr,
         params: Vec<FunctionParam>,
         return_type_id: TypeId,
         return_precision: Precision,
@@ -1851,7 +1887,7 @@ impl Function {
     ) -> Function {
         Function {
             // Keep the exact name for main() only
-            name: if name == "main" { Name::new_exact(name) } else { Name::new_temp(name) },
+            name: if name == b"main" { Name::new_exact(name) } else { Name::new_temp(name) },
             params,
             return_type_id,
             return_precision,
@@ -2689,6 +2725,9 @@ pub struct IRMeta {
     gs_invocations: u32,
     gs_max_vertices: u32,
 
+    // Affecting compute shaders:
+    compute_local_size: [u32; 3],
+
     // Affecting pre-fragment shaders, whether gl_PerVertex is redeclared by the shader or not
     // matters; with GLSL output, we cannot unconditionally declare gl_PerVertex in geometry shader
     // for example without also doing that in the vertex shader, because then there'd be an
@@ -2853,6 +2892,7 @@ impl IRMeta {
             gs_primitive_out: GeometryPrimitive::Undefined,
             gs_invocations: 0,
             gs_max_vertices: 0,
+            compute_local_size: [1, 1, 1],
             per_vertex_in_is_redeclared: false,
             per_vertex_out_is_redeclared: false,
             variables_pending_zero_initialization: HashSet::new(),
@@ -2949,6 +2989,9 @@ impl IRMeta {
     pub fn get_gs_max_vertices(&self) -> u32 {
         self.gs_max_vertices
     }
+    pub fn get_compute_local_size(&self) -> [u32; 3] {
+        self.compute_local_size
+    }
     pub fn is_per_vertex_in_redeclared(&self) -> bool {
         self.per_vertex_in_is_redeclared
     }
@@ -2991,6 +3034,9 @@ impl IRMeta {
     }
     pub fn set_gs_max_vertices(&mut self, value: u32) {
         self.gs_max_vertices = value;
+    }
+    pub fn set_compute_local_size(&mut self, x: u32, y: u32, z: u32) {
+        self.compute_local_size = [x, y, z];
     }
     pub fn on_per_vertex_in_redeclaration(&mut self) {
         self.per_vertex_in_is_redeclared = true;
@@ -3468,7 +3514,7 @@ impl IRMeta {
         built_in: BuiltIn,
     ) -> (VariableId, TypedId) {
         self.declare_variable(
-            Name::new_exact(""),
+            Name::new_exact(b""),
             type_id,
             precision,
             false,
@@ -3508,7 +3554,7 @@ impl IRMeta {
     pub fn declare_cached_global_for_variable(
         &mut self,
         variable_id: VariableId,
-        cache_name: &'static str,
+        cache_name: &'static IrStr,
         original_variable_type_override: Option<TypeId>,
     ) -> (VariableId, TypedId) {
         let variable = self.get_variable_mut(variable_id);

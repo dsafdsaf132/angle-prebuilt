@@ -253,11 +253,11 @@ bool ValidateReleaseExternalContextANGLE(const ValidationContext *val,
 
 // EGL_ANGLE_feature_control
 bool ValidateQueryStringiANGLE(const ValidationContext *val,
-                               const egl::Display *dpyPacked,
+                               const egl::ThreadSafeDisplay *dpyPacked,
                                EGLint name,
                                EGLint index);
 bool ValidateQueryDisplayAttribANGLE(const ValidationContext *val,
-                                     const egl::Display *dpyPacked,
+                                     const egl::ThreadSafeDisplay *dpyPacked,
                                      EGLint attribute,
                                      const EGLAttrib *value);
 
@@ -271,14 +271,15 @@ bool ValidateSetValidationEnabledANGLE(const ValidationContext *val, EGLBoolean 
 
 // EGL_ANGLE_power_preference
 bool ValidateReleaseHighPowerGPUANGLE(const ValidationContext *val,
-                                      const egl::Display *dpyPacked,
+                                      const egl::ThreadSafeDisplay *dpyPacked,
                                       const gl::Context *ctxPackedObject);
 bool ValidateReacquireHighPowerGPUANGLE(const ValidationContext *val,
-                                        const egl::Display *dpyPacked,
+                                        const egl::ThreadSafeDisplay *dpyPacked,
                                         const gl::Context *ctxPackedObject);
-bool ValidateHandleGPUSwitchANGLE(const ValidationContext *val, const egl::Display *dpyPacked);
+bool ValidateHandleGPUSwitchANGLE(const ValidationContext *val,
+                                  const egl::ThreadSafeDisplay *dpyPacked);
 bool ValidateForceGPUSwitchANGLE(const ValidationContext *val,
-                                 const egl::Display *dpyPacked,
+                                 const egl::ThreadSafeDisplay *dpyPacked,
                                  EGLint gpuIDHigh,
                                  EGLint gpuIDLow);
 
@@ -336,14 +337,14 @@ bool ValidateGetMscRateANGLE(const ValidationContext *val,
 
 // EGL_ANGLE_vulkan_image
 bool ValidateExportVkImageANGLE(const ValidationContext *val,
-                                const egl::Display *dpyPacked,
+                                const egl::ThreadSafeDisplay *dpyPacked,
                                 const egl::Image *imagePacked,
                                 const void *vk_image,
                                 const void *vk_image_create_info);
 
 // EGL_ANGLE_wait_until_work_scheduled
 bool ValidateWaitUntilWorkScheduledANGLE(const ValidationContext *val,
-                                         const egl::Display *dpyPacked);
+                                         const egl::ThreadSafeDisplay *dpyPacked);
 
 // EGL_CHROMIUM_sync_control
 bool ValidateGetSyncValuesCHROMIUM(const ValidationContext *val,
@@ -362,18 +363,18 @@ bool ValidateQueryDeviceStringEXT(const ValidationContext *val,
                                   const egl::Device *devicePacked,
                                   EGLint name);
 bool ValidateQueryDisplayAttribEXT(const ValidationContext *val,
-                                   const egl::Display *dpyPacked,
+                                   const egl::ThreadSafeDisplay *dpyPacked,
                                    EGLint attribute,
                                    const EGLAttrib *value);
 
 // EGL_EXT_image_dma_buf_import_modifiers
 bool ValidateQueryDmaBufFormatsEXT(const ValidationContext *val,
-                                   const egl::Display *dpyPacked,
+                                   const egl::ThreadSafeDisplay *dpyPacked,
                                    EGLint max_formats,
                                    const EGLint *formats,
                                    const EGLint *num_formats);
 bool ValidateQueryDmaBufModifiersEXT(const ValidationContext *val,
-                                     const egl::Display *dpyPacked,
+                                     const egl::ThreadSafeDisplay *dpyPacked,
                                      EGLint format,
                                      EGLint max_modifiers,
                                      const EGLuint64KHR *modifiers,

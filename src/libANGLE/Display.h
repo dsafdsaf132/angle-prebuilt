@@ -225,12 +225,14 @@ inline void DecrementCurrentThreadDisplayRefCount() {}
 class DisplayInitKey;
 
 // Wrapper for ThreadSafeDisplay members that may only be modified in Display::initialize() (and
-// reset in Display::terminate()), enforcing constness at compile time everywhere else.
+// reset in Display::terminate() and Display::~Display()), enforcing constness at compile time
+// everywhere else.
 template <typename T>
 class DisplayInitOnly final : angle::NonCopyable
 {
   public:
-    DisplayInitOnly()  = default;
+    DisplayInitOnly() = default;
+    explicit DisplayInitOnly(T value) : mValue(std::move(value)) {}
     ~DisplayInitOnly() = default;
 
     const T &get() const { return mValue; }
@@ -252,9 +254,9 @@ class DisplayInitOnly final : angle::NonCopyable
 class DisplayDynamicStringKey;
 
 // Wrapper for ThreadSafeDisplay string members that are initialized in Display::initialize() and
-// may be updated under mDisplayMutex (e.g., on GPU switch) while read locklessly via
-// ThreadSafeDisplay.  All previously published strings remain alive in mStrings until destruction,
-// so const char * pointers returned by eglQueryString() never dangle across updates.
+// may be updated concurrently (e.g., on GPU switch) while read locklessly via ThreadSafeDisplay.
+// All previously published strings remain alive in mStrings until destruction, so const char *
+// pointers returned by eglQueryString() never dangle across updates.
 class DisplayDynamicString final : angle::NonCopyable
 {
   public:
@@ -270,11 +272,13 @@ class DisplayDynamicString final : angle::NonCopyable
 
     void set(const DisplayDynamicStringKey &, std::string value)
     {
+        std::lock_guard<angle::SimpleMutex> lock(mWriteMutex);
         const auto it = mStrings.insert(std::move(value)).first;
         mCurrent.store(&*it, std::memory_order_release);
     }
 
   private:
+    angle::SimpleMutex mWriteMutex;
     std::set<std::string> mStrings;
     std::atomic<const std::string *> mCurrent{nullptr};
 };
@@ -284,9 +288,10 @@ class DisplayDynamicString final : angle::NonCopyable
 class ThreadSafeDisplay : public LabeledObject, public angle::NonCopyable
 {
   public:
-    ThreadSafeDisplay(EGLNativeDisplayType displayId)
+    ThreadSafeDisplay(EGLNativeDisplayType displayId, Device *eglDevice)
         : mState(displayId),
           mThreadSafeImpl(nullptr),
+          mDevice(eglDevice),
           mBlobCache(gl::kDefaultMaxProgramCacheMemoryBytes),
           mMemoryProgramCache(mBlobCache),
           mTerminatedByApi(false),
@@ -313,6 +318,12 @@ class ThreadSafeDisplay : public LabeledObject, public angle::NonCopyable
     const std::string &getVersionString() const { return mVersionString.get(); }
     const std::string &getClientAPIString() const { return mClientAPIString.get(); }
     const std::string &getRendererString() const { return mRendererString.get(); }
+
+    Device *getDevice() const { return mDevice.get(); }
+
+    size_t getFeatureCount() const { return mFeatures->size(); }
+    const char *queryStringi(const EGLint name, const EGLint index) const;
+    EGLAttrib queryAttrib(const EGLint attribute) const;
 
     std::vector<const Config *> getConfigs(const AttributeMap &attribs) const;
     std::vector<const Config *> chooseConfig(const AttributeMap &attribs) const;
@@ -378,6 +389,14 @@ class ThreadSafeDisplay : public LabeledObject, public angle::NonCopyable
                                          EGLint rate_size,
                                          EGLint *num_rates) const;
 
+    bool supportsDmaBufFormat(EGLint format) const;
+    Error queryDmaBufFormats(angle::Span<EGLint> formats, EGLint *num_formats) const;
+    Error queryDmaBufModifiers(EGLint format,
+                               EGLint max_modifiers,
+                               EGLuint64KHR *modifiers,
+                               EGLBoolean *external_only,
+                               EGLint *num_modifiers) const;
+
     bool isValidContext(gl::ContextID contextID) const;
 
     // Looks up a context and references it, so that it stays alive, and in the context map, even
@@ -385,9 +404,14 @@ class ThreadSafeDisplay : public LabeledObject, public angle::NonCopyable
     // points that take a context handle hold one until they return, and pass the context on
     // instead of its handle.  eglDestroyContext() hands its reference over to destroyContext().
     ScopedContextRef getContextRef(gl::ContextID contextID) const;
+    std::vector<ScopedContextRef> getContextRefs() const;
     // Drops a reference to a context, see ~ScopedContextRef().  If it was the last one to a
     // destroyed context, this frees the context on the calling thread (see destroyContextImpl()).
     Error releaseContextRef(gl::Context *context);
+
+    Error handleGPUSwitch();
+    Error forceGPUSwitch(EGLint gpuIDHigh, EGLint gpuIDLow);
+    Error waitUntilWorkScheduled();
 
     angle::ScratchBuffer requestScratchBuffer() { return mScratchBuffers.requestScratchBuffer(); }
     void returnScratchBuffer(angle::ScratchBuffer scratchBuffer)
@@ -510,6 +534,9 @@ class ThreadSafeDisplay : public LabeledObject, public angle::NonCopyable
     DisplayInitOnly<std::string> mVersionString;
     DisplayInitOnly<std::string> mClientAPIString;
     DisplayInitOnly<std::string> mRendererString;
+
+    DisplayInitOnly<Device *> mDevice;
+    DisplayInitOnly<angle::FeatureList> mFeatures;
 
     SyncSet mSyncSet;
     StreamSet mStreamSet;
@@ -640,7 +667,6 @@ class Display final : public angle::ObserverInterface, public ThreadSafeDisplay
     EGLNativeDisplayType getNativeDisplayId() const { return mState.displayId; }
 
     rx::DisplayImpl *getImplementation() const { return mImplementation; }
-    Device *getDevice() const;
     Surface *getWGLSurface() const;
     EGLenum getPlatform() const { return mPlatform; }
 
@@ -648,27 +674,10 @@ class Display final : public angle::ObserverInterface, public ThreadSafeDisplay
 
     const DisplayState &getState() const { return mState; }
 
-    const angle::FeatureList &getFeatures() const { return mFeatures; }
-
-    const char *queryStringi(const EGLint name, const EGLint index);
-
-    EGLAttrib queryAttrib(const EGLint attribute);
-
-    egl::Error handleGPUSwitch();
-    egl::Error forceGPUSwitch(EGLint gpuIDHigh, EGLint gpuIDLow);
-
-    egl::Error waitUntilWorkScheduled();
+    const angle::FeatureList &getFeatures() const { return mFeatures.get(); }
 
     void lockVulkanQueue();
     void unlockVulkanQueue();
-
-    bool supportsDmaBufFormat(EGLint format) const;
-    Error queryDmaBufFormats(EGLint max_formats, EGLint *formats, EGLint *num_formats);
-    Error queryDmaBufModifiers(EGLint format,
-                               EGLint max_modifiers,
-                               EGLuint64KHR *modifiers,
-                               EGLBoolean *external_only,
-                               EGLint *num_modifiers);
 
     std::shared_ptr<angle::WorkerThreadPool> getSingleThreadPool() const
     {
@@ -718,7 +727,6 @@ class Display final : public angle::ObserverInterface, public ThreadSafeDisplay
 
     AttributeMap mAttributeMap;
 
-    Device *mDevice;
     Surface *mSurface;
     EGLenum mPlatform;
 
@@ -730,8 +738,6 @@ class Display final : public angle::ObserverInterface, public ThreadSafeDisplay
     gl::MemoryShaderCache mMemoryShaderCache;
     size_t mGlobalTextureShareGroupUsers;
     size_t mGlobalSemaphoreShareGroupUsers;
-
-    angle::FeatureList mFeatures;
 
     void onUnlockMutex();
 
@@ -745,6 +751,7 @@ class Display final : public angle::ObserverInterface, public ThreadSafeDisplay
 class DisplayInitKey final : angle::NonCopyable
 {
   private:
+    friend Display::~Display();
     friend Error Display::initialize();
     friend Error Display::terminate(Thread *thread, Display::TerminateReason terminateReason);
     DisplayInitKey() = default;

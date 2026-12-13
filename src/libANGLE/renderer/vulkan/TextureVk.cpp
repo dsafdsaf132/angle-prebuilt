@@ -2679,11 +2679,19 @@ angle::Result TextureVk::redefineLevel(const gl::Context *context,
         ASSERT(layerIndex.get() ==
                (ownIndex.hasLayer() ? static_cast<uint32_t>(ownIndex.getLayerIndex()) : 0));
 
+        TextureLevelDefinition levelDefinition =
+            mImage->valid() &&
+                    IsTextureLevelDefinitionCompatibleWithImage(
+                        index.getType(), *mImage, levelIndex, size, format.getIntendedFormatID(),
+                        format.getActualImageFormatID(getRequiredFormatSupport()))
+                ? TextureLevelDefinition::Compatible
+                : TextureLevelDefinition::Incompatible;
+
         if (gl::IsArrayTextureType(index.getType()) || index.getType() == gl::TextureType::_3D)
         {
             // A multi-layer or 3D texture is being redefined, remove all updates to this level; the
             // number of layers/slices may have changed.
-            mImage->redefineLevels(contextVk, levelIndex, levelIndex);
+            mImage->redefineWholeLevel(contextVk, levelIndex, levelDefinition);
         }
         else
         {
@@ -2691,8 +2699,7 @@ angle::Result TextureVk::redefineLevel(const gl::Context *context,
             // done through glTexImage2D, one per cube face (i.e. layer) and so should not remove
             // updates to the other layers.
             ASSERT(index.getLayerCount() == 1);
-            mImage->redefineSingleSubresource(contextVk, levelIndex, layerIndex,
-                                              index.getLayerCount());
+            mImage->redefineSingleSubresource(contextVk, levelIndex, layerIndex, levelDefinition);
         }
 
         if (mImage->valid())
@@ -2701,12 +2708,6 @@ angle::Result TextureVk::redefineLevel(const gl::Context *context,
                 IsTextureLevelInAllocatedImage(*mImage, levelIndex)
                     ? TextureLevelAllocation::WithinAllocatedImage
                     : TextureLevelAllocation::OutsideAllocatedImage;
-            TextureLevelDefinition levelDefinition =
-                IsTextureLevelDefinitionCompatibleWithImage(
-                    index.getType(), *mImage, levelIndex, size, format.getIntendedFormatID(),
-                    format.getActualImageFormatID(getRequiredFormatSupport()))
-                    ? TextureLevelDefinition::Compatible
-                    : TextureLevelDefinition::Incompatible;
             if (TextureRedefineLevel(levelAllocation, levelDefinition, mState.getImmutableFormat(),
                                      mImage->getLevelCount(), index,
                                      mImage->getFirstAllocatedLevel(), &mRedefinedLevels.skip))
@@ -2757,7 +2758,7 @@ angle::Result TextureVk::copyImageDataToBufferAndGetData(ContextVk *contextVk,
                                             modifiedSourceArea, copyBuffer, outDataPtr));
 
     // Explicitly finish. If new use cases arise where we don't want to block we can change this.
-    ANGLE_TRY(contextVk->finishImpl(reason));
+    ANGLE_TRY(contextVk->finishInternal(reason));
     // invalidate must be called after wait for finish.
     ANGLE_TRY(copyBuffer->invalidate(contextVk->getRenderer()));
 
@@ -3135,7 +3136,8 @@ angle::Result TextureVk::copyUnownedImageDataBeforeRespecification(
     const VkImageAspectFlags aspectFlags = mImage->getAspectFlags();
 
     vk::CommandResources resources;
-    resources.onImageTransferWrite(gl::OwnerLevel(0), levelCount, gl::OwnerLayer(0), layerCount,
+    resources.onImageTransferWrite(gl::OwnerLevel(0), levelCount, gl::OwnerLayer(0),
+                                   mImage->getLevelLayerCountOrDepth(vk::LevelIndex(0)),
                                    aspectFlags, &(*stagingImage)->get());
     resources.onImageTransferRead(aspectFlags, mImage);
 
@@ -3267,7 +3269,7 @@ angle::Result TextureVk::reinitImageAsRenderable(ContextVk *contextVk,
 
             // Explicitly finish. If new use cases arise where we don't want to block we can change
             // this.
-            ANGLE_TRY(contextVk->finishImpl(QueueSubmitReason::TextureReformatToRenderable));
+            ANGLE_TRY(contextVk->finishInternal(QueueSubmitReason::TextureReformatToRenderable));
             // invalidate must be called after wait for finish.
             ANGLE_TRY(srcBuffer->invalidate(renderer));
 

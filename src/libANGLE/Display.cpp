@@ -359,16 +359,13 @@ class PlatformDisplayMap : angle::NonCopyable
 
     Display *getDisplayFromDevice(Device *device)
     {
-        std::lock_guard<angle::SimpleMutex> lock(mMutex);
-        for (const auto &displayMapEntry : mDisplays)
-        {
-            Display *iterDisplay = displayMapEntry.second;
-            if (iterDisplay->getDevice() == device)
-            {
-                return iterDisplay;
-            }
-        }
-        return nullptr;
+        // A display created through the ANGLE platform only ever uses the Device that it created
+        // itself, so the owner of the Device identifies the display.  This avoids reading the
+        // mDevice of the displays in the map, which other threads may concurrently modify in
+        // Display::initialize() and Display::terminate().  Devices created with
+        // eglCreateDeviceANGLE() have no owning display.
+        Display *owningDisplay = device->getOwningDisplay();
+        return owningDisplay != nullptr && contains(owningDisplay) ? owningDisplay : nullptr;
     }
 
     // Erasing by identity spares the caller of getOrInsert() from having to
@@ -1351,6 +1348,13 @@ ScopedContextRef ThreadSafeDisplay::getContextRef(gl::ContextID contextID) const
     return mState.contextMap.getContextRef(const_cast<ThreadSafeDisplay *>(this), contextID);
 }
 
+std::vector<ScopedContextRef> ThreadSafeDisplay::getContextRefs() const
+{
+    // Looking up contexts does not modify the display, but the returned ScopedContextRefs release
+    // the contexts through ThreadSafeDisplay::releaseContextRef(), which may.
+    return mState.contextMap.getContextRefs(const_cast<ThreadSafeDisplay *>(this));
+}
+
 Error ThreadSafeDisplay::releaseContextRef(gl::Context *context)
 {
     if (!mState.contextMap.releaseRef(context))
@@ -1499,11 +1503,10 @@ Display *Display::GetDisplayFromDevice(Device *device, const AttributeMap &attri
 }
 
 Display::Display(EGLenum platform, EGLNativeDisplayType displayId, Device *eglDevice)
-    : ThreadSafeDisplay(displayId),
+    : ThreadSafeDisplay(displayId, eglDevice),
       mImplementation(nullptr),
       mGPUSwitchedBinding(this, kGPUSwitchedSubjectIndex),
       mAttributeMap(),
-      mDevice(eglDevice),
       mSurface(nullptr),
       mPlatform(platform),
       mManagersMutex(nullptr),
@@ -1528,7 +1531,7 @@ Display::~Display()
         }
         case EGL_PLATFORM_DEVICE_EXT:
         {
-            GetDevicePlatformDisplayMap()->erase(mDevice);
+            GetDevicePlatformDisplayMap()->erase(mDevice.get());
             break;
         }
         default:
@@ -1537,7 +1540,18 @@ Display::~Display()
         }
     }
 
-    SafeDelete(mDevice);
+    // Only delete the Device that this display created in initialize().  The Device of an
+    // EGL_PLATFORM_DEVICE_EXT display is created externally with eglCreateDeviceANGLE(), and the
+    // application may have already released it with eglReleaseDeviceANGLE(), so it must not be
+    // dereferenced here.
+    Device *device = mDevice.get();
+    mDevice.reset(DisplayInitKey{});
+    if (mPlatform != EGL_PLATFORM_DEVICE_EXT)
+    {
+        ASSERT(device == nullptr || device->getOwningDisplay() == this);
+        delete device;
+    }
+
     SafeDelete(mImplementation);
 }
 
@@ -1545,9 +1559,7 @@ void Display::onSubjectStateChange(angle::SubjectIndex index, angle::SubjectMess
 {
     ASSERT(index == kGPUSwitchedSubjectIndex);
     ASSERT(message == angle::SubjectMessage::SubjectChanged);
-    mDisplayMutex.assertLocked();
     mVendorString.set(DisplayDynamicStringKey{}, generateVendorString());
-    mState.contextMap.onGPUSwitch();
 }
 
 void Display::setupDisplayPlatform(rx::DisplayImpl *impl)
@@ -1703,9 +1715,10 @@ Error Display::initialize()
         initializeFrontendFeatures(&frontendFeatures);
     }
 
-    mFeatures.clear();
-    frontendFeatures.populateFeatureList(&mFeatures);
-    mImplementation->populateFeatureList(&mFeatures);
+    angle::FeatureList features;
+    frontendFeatures.populateFeatureList(&features);
+    mImplementation->populateFeatureList(&features);
+    mFeatures.set(initKey, std::move(features));
 
     DisplayExtensions displayExtensions = generateDisplayExtensions();
     mDisplayExtensionString.set(initKey, GenerateExtensionsString(displayExtensions));
@@ -1722,7 +1735,7 @@ Error Display::initialize()
     {
         // For EGL_PLATFORM_DEVICE_EXT, mDevice should always be populated using
         // an external device
-        ASSERT(mDevice != nullptr);
+        ASSERT(mDevice.get() != nullptr);
     }
     else if (GetClientExtensions().deviceQueryEXT)
     {
@@ -1733,16 +1746,17 @@ Error Display::initialize()
         {
             ERR() << "Failed to initialize display because device creation failed: "
                   << error.getMessage();
+            mFeatures.reset(initKey);
             mImplementation->terminate();
             return error;
         }
         // Don't leak Device memory.
-        ASSERT(mDevice == nullptr);
-        mDevice = new Device(this, impl.release());
+        ASSERT(mDevice.get() == nullptr);
+        mDevice.set(initKey, new Device(this, impl.release()));
     }
     else
     {
-        mDevice = nullptr;
+        mDevice.set(initKey, nullptr);
     }
 
     mState.singleThreadPool = angle::WorkerThreadPool::Create(angle::ThreadPoolType::Synchronous, 0,
@@ -1866,12 +1880,19 @@ Error Display::terminate(Thread *thread, TerminateReason terminateReason)
     mSyncSet.clearPools();
 
     mConfigSet.reset(DisplayInitKey{});
+    mFeatures.reset(DisplayInitKey{});
 
-    if (mDevice != nullptr && mDevice->getOwningDisplay() != nullptr)
+    Device *device = mDevice.get();
+    // Displays own the Device that they created in initialize(), except EGL_PLATFORM_DEVICE_EXT
+    // displays, whose Device is created externally with eglCreateDeviceANGLE() and has no owner.
+    ASSERT(device == nullptr ||
+           device->getOwningDisplay() == (mPlatform == EGL_PLATFORM_DEVICE_EXT ? nullptr : this));
+    if (device != nullptr && device->getOwningDisplay() == this)
     {
         // Don't delete the device if it was created externally using eglCreateDeviceANGLE
         // We also shouldn't set it to null in case eglInitialize() is called again later
-        SafeDelete(mDevice);
+        mDevice.reset(DisplayInitKey{});
+        delete device;
     }
 
     mImplementation->terminate();
@@ -2792,11 +2813,6 @@ std::string Display::getBackendVersionString(bool includeFullVersion) const
     return mImplementation->getVersionString(includeFullVersion);
 }
 
-Device *Display::getDevice() const
-{
-    return mDevice;
-}
-
 Surface *Display::getWGLSurface() const
 {
     return mSurface;
@@ -2903,19 +2919,19 @@ EGLint ThreadSafeDisplay::programCacheResize(EGLint limit, EGLenum mode)
     }
 }
 
-const char *Display::queryStringi(const EGLint name, const EGLint index)
+const char *ThreadSafeDisplay::queryStringi(const EGLint name, const EGLint index) const
 {
     const char *result = nullptr;
     switch (name)
     {
         case EGL_FEATURE_NAME_ANGLE:
-            result = mFeatures[index]->name;
+            result = mFeatures.get()[index]->name;
             break;
         case EGL_FEATURE_CATEGORY_ANGLE:
-            result = angle::FeatureCategoryToString(mFeatures[index]->category);
+            result = angle::FeatureCategoryToString(mFeatures.get()[index]->category);
             break;
         case EGL_FEATURE_STATUS_ANGLE:
-            result = angle::FeatureStatusToString(mFeatures[index]->enabled);
+            result = angle::FeatureStatusToString(mFeatures.get()[index]->enabled);
             break;
         default:
             UNREACHABLE();
@@ -2924,17 +2940,17 @@ const char *Display::queryStringi(const EGLint name, const EGLint index)
     return result;
 }
 
-EGLAttrib Display::queryAttrib(const EGLint attribute)
+EGLAttrib ThreadSafeDisplay::queryAttrib(const EGLint attribute) const
 {
     EGLAttrib value = 0;
     switch (attribute)
     {
         case EGL_DEVICE_EXT:
-            value = reinterpret_cast<EGLAttrib>(mDevice);
+            value = reinterpret_cast<EGLAttrib>(mDevice.get());
             break;
 
         case EGL_FEATURE_COUNT_ANGLE:
-            value = mFeatures.size();
+            value = getFeatureCount();
             break;
 
         default:
@@ -2943,19 +2959,19 @@ EGLAttrib Display::queryAttrib(const EGLint attribute)
     return value;
 }
 
-Error Display::handleGPUSwitch()
+Error ThreadSafeDisplay::handleGPUSwitch()
 {
-    return mImplementation->handleGPUSwitch();
+    return mThreadSafeImpl->handleGPUSwitch(this);
 }
 
-Error Display::forceGPUSwitch(EGLint gpuIDHigh, EGLint gpuIDLow)
+Error ThreadSafeDisplay::forceGPUSwitch(EGLint gpuIDHigh, EGLint gpuIDLow)
 {
-    return mImplementation->forceGPUSwitch(gpuIDHigh, gpuIDLow);
+    return mThreadSafeImpl->forceGPUSwitch(this, gpuIDHigh, gpuIDLow);
 }
 
-Error Display::waitUntilWorkScheduled()
+Error ThreadSafeDisplay::waitUntilWorkScheduled()
 {
-    ANGLE_TRY(mImplementation->waitUntilWorkScheduled());
+    ANGLE_TRY(mThreadSafeImpl->waitUntilWorkScheduled(this));
     return NoError();
 }
 
@@ -2969,24 +2985,24 @@ void Display::unlockVulkanQueue()
     return mImplementation->unlockVulkanQueue();
 }
 
-bool Display::supportsDmaBufFormat(EGLint format) const
+bool ThreadSafeDisplay::supportsDmaBufFormat(EGLint format) const
 {
-    return mImplementation->supportsDmaBufFormat(format);
+    return mThreadSafeImpl->supportsDmaBufFormat(format);
 }
 
-Error Display::queryDmaBufFormats(EGLint max_formats, EGLint *formats, EGLint *num_formats)
+Error ThreadSafeDisplay::queryDmaBufFormats(angle::Span<EGLint> formats, EGLint *num_formats) const
 {
-    ANGLE_TRY(mImplementation->queryDmaBufFormats(max_formats, formats, num_formats));
+    ANGLE_TRY(mThreadSafeImpl->queryDmaBufFormats(formats, num_formats));
     return NoError();
 }
 
-Error Display::queryDmaBufModifiers(EGLint format,
-                                    EGLint max_modifiers,
-                                    EGLuint64KHR *modifiers,
-                                    EGLBoolean *external_only,
-                                    EGLint *num_modifiers)
+Error ThreadSafeDisplay::queryDmaBufModifiers(EGLint format,
+                                              EGLint max_modifiers,
+                                              EGLuint64KHR *modifiers,
+                                              EGLBoolean *external_only,
+                                              EGLint *num_modifiers) const
 {
-    ANGLE_TRY(mImplementation->queryDmaBufModifiers(format, max_modifiers, modifiers, external_only,
+    ANGLE_TRY(mThreadSafeImpl->queryDmaBufModifiers(format, max_modifiers, modifiers, external_only,
                                                     num_modifiers));
     return NoError();
 }

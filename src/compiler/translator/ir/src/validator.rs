@@ -30,7 +30,7 @@
 //   - NameSource::ShaderInterface and NameSource::Internal are never found inside body blocks,
 //     those should always be Temporary: validate_block_variable_name_sources_are_temporary()
 //   - NameSource::Internal names don't start with the user and temporary name prefixes (*_PREFIX
-//     constants): validate_internal_name_prefixes()
+//     constants), and all Name values (name and suffix) contain only ASCII bytes: validate_names()
 //   - A NameSource::Internal interface block or struct variable is never given an empty ("") name:
 //     validate_internal_interface_block_and_struct_variable_names()
 //
@@ -187,17 +187,15 @@ impl DeclaredVarTracker {
         debug_assert!(self.declared_vars_in_current_scope.len() == 1);
     }
 
-    fn add_current_scope_declared_vars_upon_enter_scope(
-        &mut self,
-        parent_declared_vars: &Vec<VariableId>,
-    ) {
-        let mut parent_declared_var_map = HashSet::new();
+    fn add_scope(&mut self) {
+        self.declared_vars_in_current_scope.push(HashSet::new());
+    }
 
-        for parent_var in parent_declared_vars {
-            parent_declared_var_map.insert(parent_var.id);
+    fn declare_vars(&mut self, declared_vars: &[VariableId]) {
+        let current_scope = self.declared_vars_in_current_scope.last_mut().unwrap();
+        for var in declared_vars {
+            current_scope.insert(var.id);
         }
-
-        self.declared_vars_in_current_scope.push(parent_declared_var_map);
     }
 
     fn remove_current_scope_declared_vars_upon_exit_scope(&mut self) {
@@ -319,7 +317,7 @@ impl<'a> Validator<'a> {
         self.validate_interface_variables_have_unique_names();
         self.validate_block_variable_name_sources_are_temporary();
         self.validate_internal_interface_block_and_struct_variable_names();
-        self.validate_internal_name_prefixes();
+        self.validate_names();
         self.validate_decorations();
         self.validate_no_pointer_to_pointer_type();
         self.validate_all_variables_are_declared_in_scope();
@@ -953,11 +951,11 @@ impl<'a> Validator<'a> {
         for variable in
             self.ir.meta.all_variables().iter().filter(|variable| !variable.is_dead_code_eliminated)
         {
-            if variable.name.name.starts_with("gl_") {
+            if variable.name.name.starts_with(b"gl_") {
                 self.on_error(format_args!(
-                    "invalid variable name: {:?}, names starting with 'gl_' are reserved for \
+                    "invalid variable name: \"{}\", names starting with 'gl_' are reserved for \
                      built-in variables",
-                    variable.name.name
+                    variable.name.name.escape_ascii()
                 ));
             }
 
@@ -1170,8 +1168,21 @@ impl<'a> Validator<'a> {
         vars_declared_map: &mut DeclaredVarTracker,
         block: &Block,
     ) {
+        vars_declared_map.add_scope();
+        for block in block.merge_chain() {
+            self.validate_single_block_variables_are_declared_in_scope(vars_declared_map, block);
+        }
+        // pop the block variable from vars_declared_map
+        vars_declared_map.remove_current_scope_declared_vars_upon_exit_scope();
+    }
+
+    fn validate_single_block_variables_are_declared_in_scope(
+        &self,
+        vars_declared_map: &mut DeclaredVarTracker,
+        block: &Block,
+    ) {
         // push the block variable to vars_declared
-        vars_declared_map.add_current_scope_declared_vars_upon_enter_scope(&block.variables);
+        vars_declared_map.declare_vars(&block.variables);
 
         // Validate variable used in each instructions
         for instruction in &block.instructions {
@@ -1191,17 +1202,6 @@ impl<'a> Validator<'a> {
                 sub_block,
             )
         });
-
-        // Continue check merge_block
-        if let Some(valid_merge_block) = &block.merge_block {
-            self.validate_all_variables_in_a_block_are_declared_in_scope(
-                vars_declared_map,
-                valid_merge_block,
-            );
-        }
-
-        // pop the block variable from vars_declared_map
-        vars_declared_map.remove_current_scope_declared_vars_upon_exit_scope();
     }
 
     fn validate_all_registers_are_declared_in_scope(&self) {
@@ -1221,7 +1221,17 @@ impl<'a> Validator<'a> {
         registers_declared_map: &mut DeclaredRegisterTracker,
     ) {
         registers_declared_map.add_scope();
+        for block in block.merge_chain() {
+            self.validate_single_block_registers(block, registers_declared_map);
+        }
+        registers_declared_map.remove_scope();
+    }
 
+    fn validate_single_block_registers(
+        &self,
+        block: &Block,
+        registers_declared_map: &mut DeclaredRegisterTracker,
+    ) {
         block.input.inspect(|input| {
             registers_declared_map.declare_register(input.id, self);
         });
@@ -1242,12 +1252,6 @@ impl<'a> Validator<'a> {
         block.for_each_sub_block(registers_declared_map, &|registers_declared_map, sub_block| {
             self.validate_block_registers(sub_block, registers_declared_map);
         });
-
-        block.merge_block.as_ref().inspect(|merge_block| {
-            self.validate_block_registers(merge_block, registers_declared_map);
-        });
-
-        registers_declared_map.remove_scope();
     }
 
     fn validate_no_identical_types_with_different_ids(&self) {
@@ -2304,6 +2308,21 @@ impl<'a> Validator<'a> {
     fn validate_block_branch_instruction_have_valid_target(
         &self,
         block_meta_data_tracker: &mut Vec<BlockMetaData>,
+        block: &Block,
+    ) {
+        // A merge_block is logically a continuation of the block it is merged into, so every
+        // block in the merge chain is validated against the same parent BlockMetaData.
+        for current_block in block.merge_chain() {
+            self.validate_single_block_branch_instruction_have_valid_target(
+                block_meta_data_tracker,
+                current_block,
+            );
+        }
+    }
+
+    fn validate_single_block_branch_instruction_have_valid_target(
+        &self,
+        block_meta_data_tracker: &mut Vec<BlockMetaData>,
         current_block: &Block,
     ) {
         // validate current block's branch instruction
@@ -2543,16 +2562,6 @@ impl<'a> Validator<'a> {
                 },
             );
         }
-
-        // For merge_block, it logically is continuation of current_block, we will use
-        // current_block's parent BlockMetaData. No need to push current_block_meta_data to
-        // the block_meta_data_tracker.
-        current_block.merge_block.as_ref().inspect(|merge_block| {
-            self.validate_block_branch_instruction_have_valid_target(
-                block_meta_data_tracker,
-                merge_block,
-            );
-        });
     }
 
     fn validate_no_dead_code(&self) {
@@ -2812,8 +2821,14 @@ impl<'a> Validator<'a> {
         }
     }
 
-    fn validate_internal_name_prefixes(&self) {
-        let validate_name_prefix = |name: &Name, user_prefix: &str, temp_prefix: &str| {
+    fn validate_names(&self) {
+        let validate_ascii = |name: &Name| {
+            if !name.name.is_ascii() || !name.suffix.iter().all(|suffix| suffix.is_ascii()) {
+                self.on_error(format_args!("invalid name {:?}, names must be ASCII", name));
+            }
+        };
+        let validate_name = |name: &Name, user_prefix: &IrStr, temp_prefix: &IrStr| {
+            validate_ascii(name);
             if name.source != NameSource::Internal {
                 return;
             }
@@ -2834,24 +2849,27 @@ impl<'a> Validator<'a> {
         for variable in
             self.ir.meta.all_variables().iter().filter(|variable| !variable.is_dead_code_eliminated)
         {
-            validate_name_prefix(&variable.name, USER_VARIABLE_PREFIX, TEMP_VARIABLE_PREFIX);
+            validate_name(&variable.name, USER_VARIABLE_PREFIX, TEMP_VARIABLE_PREFIX);
         }
         // Check all struct names.  Struct fields are unrestricted as they do cannot collide with
         // user defined variables, given ANGLE internal structs and interface blocks are always
         // given a variable name themselves (so the field is accessed as something.field, not just
-        // field alone).
+        // field alone).  Struct field names must still be ASCII.
         for ir_type in self.ir.meta.all_types().iter().filter(|t| !t.is_dead_code_eliminated()) {
-            if let Type::Struct(struct_name, _, specialization) = ir_type {
+            if let Type::Struct(struct_name, fields, specialization) = ir_type {
                 let user_prefix = match specialization {
                     StructSpecialization::Struct => USER_VARIABLE_PREFIX,
                     StructSpecialization::InterfaceBlock => USER_BLOCK_PREFIX,
                 };
-                validate_name_prefix(struct_name, user_prefix, TEMP_STRUCT_PREFIX);
+                validate_name(struct_name, user_prefix, TEMP_STRUCT_PREFIX);
+                for field in fields {
+                    validate_ascii(&field.name);
+                }
             }
         }
         // Check all function names
         for function in self.ir.meta.all_functions() {
-            validate_name_prefix(&function.name, USER_VARIABLE_PREFIX, TEMP_FUNCTION_PREFIX);
+            validate_name(&function.name, USER_VARIABLE_PREFIX, TEMP_FUNCTION_PREFIX);
         }
     }
 
@@ -3624,14 +3642,19 @@ impl<'a> Validator<'a> {
                     let Some(result) = result else {
                         self.on_error(format_args!(
                             "invalid instruction: {:?}, expecting a result for function call {}",
-                            opcode, func.name.name
+                            opcode,
+                            func.name.name.escape_ascii()
                         ));
                     };
                     if !are_base_type_ids_equal(&[result.type_id, func.return_type_id]) {
                         self.on_error(format_args!(
                             "invalid instruction: {:?} = {:?}, expecting the function call {} to \
                              return a result of type {:?}, actual returned result type is {:?}",
-                            result, opcode, func.name.name, func.return_type_id, result.type_id
+                            result,
+                            opcode,
+                            func.name.name.escape_ascii(),
+                            func.return_type_id,
+                            result.type_id
                         ));
                     }
                 }
@@ -3660,7 +3683,12 @@ impl<'a> Validator<'a> {
                                 "invalid instruction: {:?}, expecting function parameter {} to \
                                  have base type {:?}, actual parameter base type {:?}",
                                 opcode,
-                                self.ir.meta.get_variable(expected_param.variable_id).name.name,
+                                self.ir
+                                    .meta
+                                    .get_variable(expected_param.variable_id)
+                                    .name
+                                    .name
+                                    .escape_ascii(),
                                 expected_param_type_id,
                                 actual_param_type_id
                             ));
