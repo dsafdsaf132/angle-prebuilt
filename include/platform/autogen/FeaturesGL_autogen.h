@@ -944,6 +944,18 @@ struct FeaturesGL : FeatureSetBase
         &members,
     };
 
+    FeatureInfo finishBeforeRenderingTo3DTextureAttachment = {
+        "finishBeforeRenderingTo3DTextureAttachment",
+        FeatureCategory::OpenGLWorkarounds,
+        &members,
+    };
+
+    FeatureInfo flushBeforeFboAttachmentReallocation = {
+        "flushBeforeFboAttachmentReallocation",
+        FeatureCategory::OpenGLWorkarounds,
+        &members,
+    };
+
 };
 
 inline FeaturesGL::FeaturesGL()  = default;

@@ -290,7 +290,7 @@ void TextureGL::onDestroy(const gl::Context *context)
     StateManagerGL *stateManager = GetStateManagerGL(context);
     if (mState.hasBeenBoundAsAttachment())
     {
-        stateManager->flushQueriesIfNecessary();
+        stateManager->flushBeforeAttachmentReallocation();
     }
     clearVirtualLevels(context);
     stateManager->deleteTexture(mTextureID);
@@ -1227,7 +1227,7 @@ angle::Result TextureGL::syncVirtualMipchain(const gl::Context *context)
 
         if (mState.hasBeenBoundAsAttachment())
         {
-            stateManager->flushQueriesIfNecessary();
+            stateManager->flushBeforeAttachmentReallocation();
         }
         stateManager->deleteTexture(oldTextureID);
         mTextureID = newTex.release();
@@ -1288,10 +1288,19 @@ angle::Result TextureGL::setImage(const gl::Context *context,
                                   gl::Buffer *unpackBuffer,
                                   const uint8_t *pixels)
 {
+    ContextGL *contextGL              = GetImplAs<ContextGL>(context);
     const angle::FeaturesGL &features = GetFeaturesGL(context);
 
     gl::TextureTarget target = index.getTarget();
     size_t level             = static_cast<size_t>(index.getLevelIndex());
+
+    const bool finishBeforePbo3DUpload =
+        features.finishBeforeRenderingTo3DTextureAttachment.enabled &&
+        getType() == gl::TextureType::_3D && unpackBuffer != nullptr && !size.empty();
+    if (finishBeforePbo3DUpload)
+    {
+        ANGLE_TRY(contextGL->finish(context));
+    }
 
     if (features.unpackOverlappingRowsSeparatelyUnpackBuffer.enabled && unpackBuffer &&
         unpack.rowLength != 0 && unpack.rowLength < size.width)
@@ -1307,16 +1316,21 @@ angle::Result TextureGL::setImage(const gl::Context *context,
         }
 
         gl::Box area(0, 0, 0, size.width, size.height, size.depth);
-        return setSubImageRowByRowWorkaround(context, target, level, area, format, type, unpack,
-                                             GetNativeBufferID(unpackBuffer), 0, pixels);
+        ANGLE_TRY(setSubImageRowByRowWorkaround(context, target, level, area, format, type, unpack,
+                                                GetNativeBufferID(unpackBuffer), 0, pixels));
+        if (finishBeforePbo3DUpload)
+        {
+            contextGL->markWorkSubmitted();
+        }
+        return angle::Result::Continue;
     }
 
     if (features.unpackLastRowSeparatelyForPaddingInclusion.enabled)
     {
         bool apply = false;
-        ANGLE_TRY(ShouldApplyLastRowPaddingWorkaround(
-            GetImplAs<ContextGL>(context), size, unpack, unpackBuffer, format, type,
-            nativegl::UseTexImage3D(getType()), pixels, &apply));
+        ANGLE_TRY(ShouldApplyLastRowPaddingWorkaround(contextGL, size, unpack, unpackBuffer, format,
+                                                      type, nativegl::UseTexImage3D(getType()),
+                                                      pixels, &apply));
 
         // The driver will think the pixel buffer doesn't have enough data, work around this bug
         // by uploading the last row (and last level if 3D) separately.
@@ -1343,6 +1357,10 @@ angle::Result TextureGL::setImage(const gl::Context *context,
                     context, level, area, format, type, texSubImageFormat.format,
                     texSubImageFormat.type, unpack, unpackBuffer != nullptr, pixels));
             }
+            if (finishBeforePbo3DUpload)
+            {
+                contextGL->markWorkSubmitted();
+            }
             return angle::Result::Continue;
         }
     }
@@ -1350,6 +1368,10 @@ angle::Result TextureGL::setImage(const gl::Context *context,
     ANGLE_TRY(setImageHelper(context, target, level, internalFormat, size, format, type, unpack,
                              unpackBuffer, pixels));
 
+    if (finishBeforePbo3DUpload)
+    {
+        contextGL->markWorkSubmitted();
+    }
     return angle::Result::Continue;
 }
 
@@ -1374,7 +1396,7 @@ angle::Result TextureGL::setImageHelper(const gl::Context *context,
 
     if (mState.hasBeenBoundAsAttachment())
     {
-        stateManager->flushQueriesIfNecessary();
+        stateManager->flushBeforeAttachmentReallocation();
     }
 
     if (features.reattachFboDepthStencilOnReallocation.enabled)
@@ -1634,6 +1656,12 @@ angle::Result TextureGL::setSubImage(const gl::Context *context,
     ASSERT(getLevelInfo(target, level).lumaWorkaround.enabled ==
            GetLevelInfo(features, originalInternalFormatInfo, texSubImageFormat.format)
                .lumaWorkaround.enabled);
+
+    if (features.finishBeforeRenderingTo3DTextureAttachment.enabled &&
+        getType() == gl::TextureType::_3D && unpackBuffer != nullptr && area.valid())
+    {
+        ANGLE_TRY(contextGL->finish(context));
+    }
 
     NativeLevelTarget nlt    = getNativeLevelTarget(target, level, /*invalidateCpuData=*/false);
     gl::TextureType bindType = gl::TextureTargetToType(nlt.target);
@@ -2367,7 +2395,7 @@ angle::Result TextureGL::setCompressedImage(const gl::Context *context,
 
     if (mState.hasBeenBoundAsAttachment())
     {
-        stateManager->flushQueriesIfNecessary();
+        stateManager->flushBeforeAttachmentReallocation();
     }
 
     const gl::InternalFormat &originalInternalFormatInfo =
@@ -2623,7 +2651,8 @@ angle::Result TextureGL::handleCopyImageSelfCopyRedefine(const gl::Context *cont
         BlitGL *blitter = GetBlitGL(context);
         ANGLE_TRY(blitter->blitColorBufferWithShader(
             context, source, tempFBO.id, clippedArea,
-            gl::Rectangle(0, 0, clippedArea.width, clippedArea.height), GL_NEAREST, true));
+            gl::Rectangle(0, 0, clippedArea.width, clippedArea.height), GL_NEAREST, true,
+            /*finishBeforeDraw=*/false));
         stateManager->bindFramebuffer(GL_FRAMEBUFFER, tempFBO.id);
     }
     else
@@ -2642,6 +2671,12 @@ angle::Result TextureGL::handleCopyImageSelfCopyRedefine(const gl::Context *cont
     }
 
     // Redefine the destination texture after the temp framebuffer is set up.
+    if (features.flushBeforeFboAttachmentReallocation.enabled)
+    {
+        // Retire the copy out of this texture above before redefining it.  Binding tempFBO above
+        // already flushed queries if needed, so flushBeforeAttachmentReallocation() is not used.
+        stateManager->forcefullyFlush();
+    }
     const gl::Rectangle tempSourceArea(0, 0, clippedArea.width, clippedArea.height);
     if (useVirtualMipchain)
     {
@@ -2677,6 +2712,12 @@ angle::Result TextureGL::handleCopyImageSelfCopyRedefine(const gl::Context *cont
                                               destOffset, tempSourceArea));
     }
 
+    if (features.flushBeforeFboAttachmentReallocation.enabled)
+    {
+        // Retire the copy out of tempTex before tempFBO and tempTex are deleted.  Deleting tempFBO
+        // flushes queries if needed, so flushBeforeAttachmentReallocation() is not used.
+        stateManager->forcefullyFlush();
+    }
     return angle::Result::Continue;
 }
 
@@ -2739,6 +2780,11 @@ angle::Result TextureGL::copySubImageFromFramebuffer(const gl::Context *context,
     else
     {
         ASSERT(nativegl::UseTexImage3D(bindType));
+        if (features.finishBeforeRenderingTo3DTextureAttachment.enabled &&
+            bindType == gl::TextureType::_3D)
+        {
+            ANGLE_TRY(GetImplAs<ContextGL>(context)->finish(context));
+        }
         ANGLE_GL_TRY_ALWAYS_CHECK(
             context, functions->copyTexSubImage3D(
                          ToGLenum(nlt.target), nlt.level, destOffset.x, destOffset.y, destOffset.z,
@@ -2793,7 +2839,7 @@ angle::Result TextureGL::copyImage(const gl::Context *context,
 
     if (mState.hasBeenBoundAsAttachment())
     {
-        stateManager->flushQueriesIfNecessary();
+        stateManager->flushBeforeAttachmentReallocation();
     }
 
     if (features.flushBeforeDeleteTextureIfCopiedTo.enabled)
@@ -3119,13 +3165,21 @@ angle::Result TextureGL::copySubImage(const gl::Context *context,
                 BlitGL *blitter = GetBlitGL(context);
                 ANGLE_TRY(blitter->blitColorBufferWithShader(
                     context, source, tempFBO.id, clippedArea,
-                    gl::Rectangle(0, 0, clippedArea.width, clippedArea.height), GL_NEAREST, true));
+                    gl::Rectangle(0, 0, clippedArea.width, clippedArea.height), GL_NEAREST, true,
+                    /*finishBeforeDraw=*/false));
                 stateManager->bindFramebuffer(framebufferTarget, tempFBO.id);
                 stateManager->bindTexture(bindType, nlt.textureID);
                 ANGLE_TRY(copySubImageFromFramebuffer(
                     context, nlt, gl::GetSizedInternalFormatInfo(dstInternalFormat),
                     levelInfo.nativeInternalFormat, clippedOffset,
                     gl::Rectangle(0, 0, clippedArea.width, clippedArea.height)));
+                if (features.flushBeforeFboAttachmentReallocation.enabled)
+                {
+                    // Retire the blit into and the copy out of tempTex before tempFBO and
+                    // tempTex are deleted.  Deleting tempFBO flushes queries if needed, so
+                    // flushBeforeAttachmentReallocation() is not used.
+                    stateManager->forcefullyFlush();
+                }
             }
             else
             {
@@ -3297,7 +3351,7 @@ angle::Result TextureGL::setStorage(const gl::Context *context,
 
     if (mState.hasBeenBoundAsAttachment())
     {
-        stateManager->flushQueriesIfNecessary();
+        stateManager->flushBeforeAttachmentReallocation();
     }
 
     if (features.reattachFboDepthStencilOnReallocation.enabled)
@@ -3576,7 +3630,7 @@ angle::Result TextureGL::setStorageMultisample(const gl::Context *context,
 
     if (mState.hasBeenBoundAsAttachment())
     {
-        stateManager->flushQueriesIfNecessary();
+        stateManager->flushBeforeAttachmentReallocation();
     }
 
     if (features.reattachFboDepthStencilOnReallocation.enabled)
@@ -3666,7 +3720,7 @@ angle::Result TextureGL::setStorageExternalMemory(const gl::Context *context,
 
     if (mState.hasBeenBoundAsAttachment())
     {
-        stateManager->flushQueriesIfNecessary();
+        stateManager->flushBeforeAttachmentReallocation();
     }
 
     MemoryObjectGL *memoryObjectGL = GetImplAs<MemoryObjectGL>(memoryObject);
@@ -3725,7 +3779,7 @@ angle::Result TextureGL::generateMipmap(const gl::Context *context)
     }
     else if (mState.hasBeenBoundAsAttachment())
     {
-        stateManager->flushQueriesIfNecessary();
+        stateManager->flushBeforeAttachmentReallocation();
     }
 
     const GLuint effectiveBaseLevel = mState.getEffectiveBaseLevel();
@@ -3860,6 +3914,11 @@ angle::Result TextureGL::generateMipmap(const gl::Context *context)
         }
         else
         {
+            if (features.finishBeforeRenderingTo3DTextureAttachment.enabled &&
+                getType() == gl::TextureType::_3D)
+            {
+                ANGLE_TRY(contextGL->finish(context));
+            }
             ANGLE_GL_TRY_ALWAYS_CHECK(context, functions->generateMipmap(ToGLenum(getType())));
         }
 
@@ -3994,6 +4053,10 @@ angle::Result TextureGL::generateMipmap(const gl::Context *context)
             }
         }
 
+        if (features.finishBeforeRenderingTo3DTextureAttachment.enabled && is3D)
+        {
+            ANGLE_TRY(contextGL->finish(context));
+        }
         ANGLE_GL_TRY_ALWAYS_CHECK(context, functions->generateMipmap(ToGLenum(getType())));
     }
 
@@ -4152,6 +4215,11 @@ angle::Result TextureGL::clearImage(const gl::Context *context,
                                        ? gl::TextureTarget::CubeMapPositiveX
                                        : NonCubeTextureTypeToTarget(getType());
         NativeLevelTarget nlt    = getNativeLevelTarget(target, level.get());
+        if (features.finishBeforeRenderingTo3DTextureAttachment.enabled &&
+            getType() == gl::TextureType::_3D)
+        {
+            ANGLE_TRY(contextGL->finish(context));
+        }
         ANGLE_GL_TRY(context,
                      functions->clearTexImage(nlt.textureID, nlt.level, texSubImageFormat.format,
                                               texSubImageFormat.type, data));
@@ -4206,6 +4274,11 @@ angle::Result TextureGL::clearSubImage(const gl::Context *context,
                                        ? gl::TextureTarget::CubeMapPositiveX
                                        : NonCubeTextureTypeToTarget(getType());
         NativeLevelTarget nlt    = getNativeLevelTarget(target, level.get());
+        if (features.finishBeforeRenderingTo3DTextureAttachment.enabled &&
+            getType() == gl::TextureType::_3D)
+        {
+            ANGLE_TRY(contextGL->finish(context));
+        }
         ANGLE_GL_TRY(context, functions->clearTexSubImage(nlt.textureID, nlt.level, area.x, area.y,
                                                           area.z, area.width, area.height,
                                                           area.depth, texSubImageFormat.format,
@@ -4230,7 +4303,7 @@ angle::Result TextureGL::bindTexImage(const gl::Context *context, egl::Surface *
     }
     else if (mState.hasBeenBoundAsAttachment())
     {
-        stateManager->flushQueriesIfNecessary();
+        stateManager->flushBeforeAttachmentReallocation();
     }
 
     // Make sure this texture is bound
@@ -4277,7 +4350,7 @@ angle::Result TextureGL::setEGLImageTarget(const gl::Context *context,
     }
     else if (mState.hasBeenBoundAsAttachment())
     {
-        GetStateManagerGL(context)->flushQueriesIfNecessary();
+        GetStateManagerGL(context)->flushBeforeAttachmentReallocation();
     }
 
     ImageGL *imageGL = GetImplAs<ImageGL>(image);
@@ -4864,7 +4937,7 @@ angle::Result TextureGL::recreateTexture(const gl::Context *context)
 
     if (mState.hasBeenBoundAsAttachment())
     {
-        stateManager->flushQueriesIfNecessary();
+        stateManager->flushBeforeAttachmentReallocation();
     }
 
     clearVirtualLevels(context);
@@ -5169,6 +5242,11 @@ angle::Result TextureGL::initializeContentsImpl(const gl::Context *context,
             data = GetDepthOnePixel(nativeSubImageFormat.type);
         }
         CHECK(internalFormatInfo.pixelBytes <= data.size());
+        if (features.finishBeforeRenderingTo3DTextureAttachment.enabled &&
+            getType() == gl::TextureType::_3D)
+        {
+            ANGLE_TRY(contextGL->finish(context));
+        }
         if (imageIndex.hasLayer())
         {
             ANGLE_GL_TRY(context,

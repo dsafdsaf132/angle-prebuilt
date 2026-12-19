@@ -297,11 +297,10 @@ SwapControlData::SwapControlData()
 
 VendorID GetVendorID(const FunctionsGL *functions)
 {
-    std::string nativeVendorString(GetString(functions, GL_VENDOR));
+    const std::string nativeVendor(GetString(functions, GL_VENDOR));
     // Concatenate GL_RENDERER to the string being checked because some vendors put their names in
     // GL_RENDERER
-    nativeVendorString += " ";
-    nativeVendorString += GetString(functions, GL_RENDERER);
+    std::string nativeVendorString = nativeVendor + " " + GetString(functions, GL_RENDERER);
 
     if (nativeVendorString.find("NVIDIA") != std::string::npos)
     {
@@ -329,7 +328,9 @@ VendorID GetVendorID(const FunctionsGL *functions)
     {
         return VENDOR_ID_VIVANTE;
     }
-    else if (nativeVendorString.find("Mali") != std::string::npos)
+    else if (nativeVendor == "ARM" || angle::BeginsWith(nativeVendor, "ARM ") ||
+             nativeVendorString.find("Mali") != std::string::npos ||
+             nativeVendorString.find("Immortalis") != std::string::npos)
     {
         return VENDOR_ID_ARM;
     }
@@ -2771,6 +2772,10 @@ void InitializeFeatures(const FunctionsGL *functions, angle::FeaturesGL *feature
     ANGLE_FEATURE_CONDITION(features, checkResetStatusAfterReadback,
                             isMali && functions->getGraphicsResetStatus != nullptr);
 
+    // https://crbug.com/592314746
+    ANGLE_FEATURE_CONDITION(features, finishBeforeRenderingTo3DTextureAttachment,
+                            !isMesa && isMali);
+
     // https://crbug.com/40264674
     ANGLE_FEATURE_CONDITION(features, disableClipControl, IsMaliG72OrG76OrG51(functions));
 
@@ -2822,6 +2827,13 @@ void InitializeFeatures(const FunctionsGL *functions, angle::FeaturesGL *feature
     // https://crbug.com/520656244
     ANGLE_FEATURE_CONDITION(features, reattachFboDepthStencilOnReallocation,
                             !isMesa && isQualcomm && qualcommVersion < 878);
+
+    // Qualcomm's proprietary GLES driver can leave a pending render bucket referencing freed
+    // storage when a texture or renderbuffer is reallocated or deleted while unflushed framebuffer
+    // work still references it.  Mesa's freedreno driver also reports a Qualcomm vendor but does
+    // not share this driver code, so it is excluded.
+    // https://crbug.com/591789327
+    ANGLE_FEATURE_CONDITION(features, flushBeforeFboAttachmentReallocation, !isMesa && isQualcomm);
 
     // http://crbug.com/507508103
     ANGLE_FEATURE_CONDITION(features, dontInvalidateIncompleteFBOs,

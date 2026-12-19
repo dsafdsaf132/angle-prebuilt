@@ -12,7 +12,9 @@
 
 #include "libANGLE/Context.h"
 #include "libANGLE/Context.inl.h"
+#include "libANGLE/Framebuffer.h"
 #include "libANGLE/PixelLocalStorage.h"
+#include "libANGLE/angletypes.h"
 #include "libANGLE/renderer/gl/BufferGL.h"
 #include "libANGLE/renderer/gl/CompilerGL.h"
 #include "libANGLE/renderer/gl/FenceNVGL.h"
@@ -944,8 +946,21 @@ angle::Result ContextGL::syncState(const gl::Context *context,
                                    const gl::state::ExtendedDirtyBits extendedBitMask,
                                    gl::Command command)
 {
-    return mRenderer->getStateManager()->syncState(context, dirtyBits, bitMask, extendedDirtyBits,
-                                                   extendedBitMask);
+    ANGLE_TRY(mRenderer->getStateManager()->syncState(context, dirtyBits, bitMask,
+                                                      extendedDirtyBits, extendedBitMask));
+
+    if (getFeaturesGL().finishBeforeRenderingTo3DTextureAttachment.enabled &&
+        (command == gl::Command::Draw || command == gl::Command::Clear ||
+         (command >= gl::Command::Blit && command <= gl::Command::BlitAll)))
+    {
+        const gl::Framebuffer *drawFramebuffer = context->getState().getDrawFramebuffer();
+        if (drawFramebuffer && GetImplAs<FramebufferGL>(drawFramebuffer)->has3DTextureAttachment())
+        {
+            ANGLE_TRY(mRenderer->finish());
+        }
+    }
+
+    return angle::Result::Continue;
 }
 
 GLint ContextGL::getGPUDisjoint()
@@ -966,9 +981,19 @@ angle::Result ContextGL::onMakeCurrent(const gl::Context *context)
 
 angle::Result ContextGL::onUnMakeCurrent(const gl::Context *context)
 {
-    mRenderer->getStateManager()->flushQueriesIfNecessary();
+    const angle::FeaturesGL &features = getFeaturesGL();
+    if (features.flushBeforeFboAttachmentReallocation.enabled)
+    {
+        // Another context may reallocate shared images this context rendered to.  This also
+        // covers flushQueriesIfNecessary().
+        mRenderer->forcefullyFlush();
+    }
+    else
+    {
+        mRenderer->getStateManager()->flushQueriesIfNecessary();
+    }
     ANGLE_TRY(flush(context));
-    if (getFeaturesGL().unbindFBOBeforeSwitchingContext.enabled)
+    if (features.unbindFBOBeforeSwitchingContext.enabled)
     {
         mRenderer->getStateManager()->bindFramebuffer(GL_FRAMEBUFFER, 0);
     }

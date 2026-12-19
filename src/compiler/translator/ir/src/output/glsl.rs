@@ -541,10 +541,12 @@ impl Generator {
         format!("layout({}) in;\n", qualifiers.join(", "))
     }
 
-    fn gs_qualifiers_out_str(primitive: GeometryPrimitive, max_vertices: u32) -> String {
+    fn gs_qualifiers_out_str(primitive: GeometryPrimitive, max_vertices: Option<u32>) -> String {
         let mut qualifiers = Vec::new();
         Self::add_gs_primitive_str(&mut qualifiers, primitive);
-        qualifiers.push(format!("max_vertices = {max_vertices}"));
+        if let Some(max_vertices) = max_vertices {
+            qualifiers.push(format!("max_vertices = {max_vertices}"));
+        }
 
         format!("layout({}) out;\n", qualifiers.join(", "))
     }
@@ -1234,19 +1236,19 @@ impl ast::Target for Generator {
             BuiltInOpCode::GroupMemoryBarrier => "groupMemoryBarrier",
             BuiltInOpCode::EmitVertex => "EmitVertex",
             BuiltInOpCode::EndPrimitive => "EndPrimitive",
-            BuiltInOpCode::BeginInvocationInterlockNV => "beginInvocationInterlockNV",
-            BuiltInOpCode::EndInvocationInterlockNV => "endInvocationInterlockNV",
-            BuiltInOpCode::BeginFragmentShaderOrderingINTEL => "beginFragmentShaderOrderingINTEL",
-            BuiltInOpCode::BeginInvocationInterlockARB => "beginInvocationInterlockARB",
-            BuiltInOpCode::EndInvocationInterlockARB => "endInvocationInterlockARB",
+            BuiltInOpCode::Glsl(op) => match op {
+                BuiltInGLSLOpCode::BeginInvocationInterlockNV => "beginInvocationInterlockNV",
+                BuiltInGLSLOpCode::EndInvocationInterlockNV => "endInvocationInterlockNV",
+                BuiltInGLSLOpCode::BeginFragmentShaderOrderingINTEL => {
+                    "beginFragmentShaderOrderingINTEL"
+                }
+                BuiltInGLSLOpCode::BeginInvocationInterlockARB => "beginInvocationInterlockARB",
+                BuiltInGLSLOpCode::EndInvocationInterlockARB => "endInvocationInterlockARB",
+            },
             BuiltInOpCode::PixelLocalStoreANGLE
-            | BuiltInOpCode::SubpassLoad
-            | BuiltInOpCode::NumSamples
-            | BuiltInOpCode::SamplePosition
-            | BuiltInOpCode::InterpolateAtCenter
-            | BuiltInOpCode::LoopForwardProgress
-            | BuiltInOpCode::Saturate
-            | BuiltInOpCode::ConvertFromUniformLayout => {
+            | BuiltInOpCode::Spirv(_)
+            | BuiltInOpCode::Msl(_)
+            | BuiltInOpCode::Wgsl(_) => {
                 panic!("Internal error: Unexpected non-GLSL opcode for GLSL generator")
             }
         };
