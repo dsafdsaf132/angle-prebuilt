@@ -28,9 +28,8 @@ def check_one(item):
         return path, sha, False, detail.strip().splitlines()[-1]
 
 
-def main():
-    root = Path(__file__).resolve().parents[2]
-    commit = sys.argv[1]
+def check_commit(root, commit, failed_hashes=None):
+    failed_hashes = failed_hashes if failed_hashes is not None else set()
     modules = configparser.ConfigParser()
     modules.read(root / ".gitmodules", encoding="utf-8")
     urls = {section.split('"', 2)[1]: data.get("url")
@@ -45,6 +44,9 @@ def main():
         if mode != "160000" or kind != "commit":
             continue
         url = urls.get(path)
+        if sha in failed_hashes:
+            print(f"Skipping known-unavailable submodule hash: {path} {sha}")
+            return False
         if url:
             checks.append((path, sha, url))
         else:
@@ -59,8 +61,16 @@ def main():
                 print(f"Submodule fetch verified: {path} {sha}")
             else:
                 failed += 1
+                failed_hashes.add(sha)
                 print(f"::warning::Submodule fetch unavailable: {path} {sha}: {detail}")
-    print(f"Submodule fetch check: {len(checks) - failed}/{len(checks)} available; sync will continue")
+    print(f"Submodule fetch check for {commit}: {len(checks) - failed}/{len(checks)} available")
+    return failed == 0
+
+
+def main():
+    root = Path(__file__).resolve().parents[2]
+    commit = sys.argv[1]
+    check_commit(root, commit)
 
 
 if __name__ == "__main__":

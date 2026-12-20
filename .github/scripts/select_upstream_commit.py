@@ -15,6 +15,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from check_submodule_fetches import check_commit as check_submodule_fetches
+
 
 ANGLE_CI_PROJECT = "angle"
 ANGLE_CI_BUCKET = "ci"
@@ -158,13 +160,17 @@ def classify_ci_builds(builds):
     return "pending", statuses
 
 
-def select_upstream_commit(commits, query_builds=ci_builds_for_commit):
+def select_upstream_commit(commits, query_builds=ci_builds_for_commit,
+                           check_submodules=lambda _commit: True):
     for commit in commits:
         builds = query_builds(commit)
         state, statuses = classify_ci_builds(builds)
         status_summary = ",".join(sorted(statuses)) if statuses else "none"
         print(f"Upstream CI {commit}: {state} ({len(builds)} builds; {status_summary})")
         if state == "success":
+            if not check_submodules(commit):
+                print(f"Skipping {commit}: one or more submodule commits could not be fetched")
+                continue
             return commit, len(builds)
     return "", 0
 
@@ -213,7 +219,7 @@ def main():
     parser.add_argument("--source-root", type=Path)
     parser.add_argument("--upstream-head")
     parser.add_argument("--result-file", type=Path)
-    parser.add_argument("--max-candidates", type=int, default=250)
+    parser.add_argument("--max-candidates", type=int, default=10)
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
 
@@ -229,9 +235,15 @@ def main():
 
     last_synced = latest_synced_upstream_commit(args.source_root)
     commits = commits_after(args.source_root, args.upstream_head, last_synced, args.max_candidates)
+    failed_submodule_hashes = set()
     print(f"Last synced upstream commit: {last_synced}")
     print(f"Upstream commits to evaluate: {len(commits)}")
-    selected, build_count = select_upstream_commit(commits)
+    selected, build_count = select_upstream_commit(
+        commits,
+        check_submodules=lambda commit: check_submodule_fetches(
+            args.source_root, commit, failed_submodule_hashes
+        ),
+    )
     if selected:
         print(f"Selected upstream commit: {selected} ({build_count} successful CI builds)")
     else:
