@@ -88,6 +88,8 @@ jobs:
           echo "Selected upstream commit position: $upstream_position"
           echo "Successful ANGLE CI builds: $selected_ci_build_count"
 
+          python3 .github/scripts/check_submodule_fetches.py "$upstream_commit"
+
           if git merge-base --is-ancestor "$upstream_commit" HEAD; then
             echo "Fork already contains selected upstream commit $upstream_commit"
             exit 0
